@@ -20,6 +20,8 @@ var version = "dev"
 
 const usage = `Chorus — three perspectives, one conversation.
 
+  chorus quickstart                 Show the first steps and an example
+  chorus help                       List commands and options
   chorus "Your question"             Ask in plain language, then discuss
   chorus                            Enter a multiline question; finish with a dot
   chorus setup                      Check installation, sign in, choose a host
@@ -30,7 +32,7 @@ const usage = `Chorus — three perspectives, one conversation.
   chorus retry [ID|latest]           Retry only failed/missing answers, then discuss
   chorus install                    Copy this executable into your user bin folder
 
-Options (before or after a command):
+Options (after the command, before or after your question)
   --mode general|project   General is default; project uses the current folder
   --host agy|claude|codex   Assistant hosting the discussion (saved by setup)
   --timeout SECONDS        Per-answer timeout, default 120; 0 means no limit
@@ -47,6 +49,22 @@ Each assistant needs its own installed CLI and account. Chorus stores no tokens.
 No plan mode is forced. Personal agent defaults and sandbox restrictions apply.
 `
 
+const quickStart = `Chorus quick start
+
+1. Run chorus setup to check which assistants are installed, sign in,
+   and choose who hosts your chat. Each assistant needs its own CLI.
+2. Ask a question
+   chorus "How can I build a reading habit?"
+3. When the chat opens, ask a follow-up like "Which idea should I try first?"
+
+Run chorus doctor to check your connections. If Claude needs to sign in,
+run chorus login claude and then chorus retry to collect missing answers.
+Use chorus resume to discuss saved answers again or chorus help for all options.
+
+Running from an extracted folder? Use ./chorus on macOS or Linux and
+.\chorus.exe in Windows PowerShell in place of chorus.
+`
+
 type Options struct {
 	Command, Mode, Host, Base                     string
 	Timeout                                       int
@@ -58,7 +76,7 @@ func parse(args []string) (Options, error) {
 	o := Options{Command: "ask", Mode: "general", Host: readConfig().Host, Base: baseDir(), Timeout: 120}
 	if len(args) > 0 {
 		switch args[0] {
-		case "ask", "setup", "doctor", "login", "history", "resume", "retry", "install":
+		case "help", "quickstart", "ask", "setup", "doctor", "login", "history", "resume", "retry", "install":
 			o.Command = args[0]
 			args = args[1:]
 		}
@@ -190,7 +208,11 @@ func entry() int {
 		fmt.Fprintln(os.Stderr, "Chorus:", err)
 		return 2
 	}
-	if o.Help {
+	if o.Command == "quickstart" && !o.Help {
+		fmt.Print(quickStart)
+		return 0
+	}
+	if o.Help || o.Command == "help" {
 		fmt.Print(usage)
 		return 0
 	}

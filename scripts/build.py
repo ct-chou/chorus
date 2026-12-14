@@ -30,6 +30,7 @@ for system in ("linux", "darwin", "windows"):
         archive = dist / f"{label}.zip"
         with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
             z.write(binary, binary.name)
+            z.write(root / "GUIDE.md", "GUIDE.md")
             z.write(root / "README.md", "README.md")
         checksums.append(f"{hashlib.sha256(archive.read_bytes()).hexdigest()}  {archive.name}")
         print(archive.name, flush=True)
