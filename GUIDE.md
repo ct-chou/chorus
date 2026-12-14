@@ -1,6 +1,6 @@
 # Chorus user guide
 
-Ask Claude, Codex, and agy the same question, then discuss their answers with one
+Ask your choice of Claude, Codex, and agy the same question, then discuss their answers with one
 of them. General questions are the default. The discussion starts as a normal
 chat, without forcing plan mode.
 
@@ -41,6 +41,13 @@ Code signing and notarization need the publisher's signing accounts and are not
 part of the current local build. Do not disable operating-system security globally.
 
 ## Assistant installation and sign-in
+
+Run `chorus setup` to toggle each assistant with y or n. Enter keeps its current
+setting. All three start enabled. Choose at least one. Only enabled assistants
+receive new questions, appear as host options, or get checked by `doctor`.
+A single assistant automatically hosts the chat. Saved answers remain available
+when you disable an assistant. A retry only contacts assistants originally asked
+that are still enabled and have a missing or failed answer.
 
 `chorus setup` checks installation and sign-in, offers each official login flow,
 and saves your preferred discussion host. It displays installation guidance for
@@ -156,7 +163,7 @@ Use the same base directory for history/resume/retry. An absolute run path works
 too. Use a non-cache location if your system automatically clears cache folders.
 
 Preferences live in the OS's user config directory under `chorus/config.json`;
-`CHORUS_CONFIG_DIR` overrides that folder. Only the preferred host is stored.
+`CHORUS_CONFIG_DIR` overrides that folder. Preferences include enabled assistants and the preferred host.
 General-mode working folders are retained under the system temp directory. If the
 OS removes one, resume recreates it. Run files contain your questions and answers;
 Unix file permissions restrict them to your account. Windows uses inherited ACLs.

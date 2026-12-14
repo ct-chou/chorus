@@ -153,7 +153,7 @@ func health(ctx context.Context, name string) Health {
 		return Health{name, "Check failed (run login or doctor again)"}
 	}
 }
-func allHealth(ctx context.Context) []Health {
+func allHealth(ctx context.Context, names []string) []Health {
 	ch := make(chan Health, len(names))
 	for _, n := range names {
 		go func(n string) { ch <- health(ctx, n) }(n)

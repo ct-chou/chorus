@@ -1,6 +1,6 @@
 # Chorus
 
-Ask Claude, Codex, and agy one question. Chorus saves their answers and opens a chat where you can compare them and ask follow-ups.
+Ask any combination of Claude, Codex, and agy one question. Chorus saves their answers and opens a chat where you can compare them and ask follow-ups.
 
 ## Quick start
 
@@ -22,6 +22,8 @@ chmod +x chorus
 ```
 
 Once the chat opens, try asking “Which suggestion would be easiest to start today?”
+
+Run `chorus setup` anytime to turn assistants on or off. Enter keeps each setting. Choose at least one assistant. If you choose just one, it hosts the chat automatically.
 
 ## Everyday commands
 
