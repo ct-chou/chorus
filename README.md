@@ -1,0 +1,190 @@
+# Chorus
+
+Ask Claude, Codex, and agy the same question, then discuss their answers with one
+of them. General questions are the default. The discussion starts as a normal
+chat, without forcing plan mode.
+
+Chorus is a **terminal application**, distributed as one executable. It does not
+include the assistants or their subscriptions. You need each assistant's CLI
+installed and signed in. Available assistants can still answer if one is missing.
+
+## First-time setup
+
+1. Extract the archive for your operating system and processor.
+2. Open a terminal in the extracted folder.
+3. Run the executable's `setup` command and follow its prompts.
+
+| Computer | Archive suffix | Run setup |
+| --- | --- | --- |
+| Windows Intel/AMD | `windows-amd64.zip` | `.\chorus.exe setup` |
+| Windows ARM | `windows-arm64.zip` | `.\chorus.exe setup` |
+| Linux Intel/AMD | `linux-amd64.zip` | `./chorus setup` |
+| Linux ARM | `linux-arm64.zip` | `./chorus setup` |
+| Mac with Apple silicon | `darwin-arm64.zip` | `./chorus setup` |
+| Mac with Intel | `darwin-amd64.zip` | `./chorus setup` |
+
+On Linux/macOS, run `chmod +x chorus` if your archive extractor did not preserve
+executable permissions. `darwin` is the platform name used for macOS releases.
+
+For convenient access from any folder, run `./chorus install` (Windows:
+`.\chorus.exe install`). This copies Chorus to `~/.local/bin`, or
+`%LOCALAPPDATA%\Chorus\bin` on Windows, and tells you which folder to add to your
+user `PATH`. It does not alter shell profiles or system settings. Open a new
+terminal after changing PATH. Installation refuses to overwrite an existing
+executable; upgrade by replacing that file explicitly. Prefer the new binary
+if you also have an older `~/bin/chorus` script on PATH.
+
+These initial builds are **unsigned** and macOS builds are **not notarized**.
+Windows or macOS may warn when opening a downloaded executable. Do not treat the
+provided checksums as publisher identity verification; they detect file damage.
+Code signing and notarization need the publisher's signing accounts and are not
+part of the current local build. Do not disable operating-system security globally.
+
+## Assistant installation and sign-in
+
+`chorus setup` checks installation and sign-in, offers each official login flow,
+and saves your preferred discussion host. It displays installation guidance for
+missing assistants; it does **not** download/install third-party CLIs silently.
+
+- Claude Code: <https://code.claude.com/docs/en/setup>
+- Codex: <https://developers.openai.com/codex/cli/>
+- agy: install the CLI from your Antigravity distribution and ensure `agy` is on
+  PATH. Availability and platform support depend on that distribution. Chorus
+  cannot provide an assistant that is unavailable for your OS or account.
+
+Chorus itself needs no Bash, Python, Node.js, GNU timeout, or `setsid` command.
+An assistant installed through npm still needs Node.js; individual assistants
+may have other platform requirements. On Windows, native executables and the
+standard Claude/Codex npm shims are supported. Unknown `.cmd`/`.bat` wrappers are
+rejected instead of passing questions through a command shell. Linux executables
+belong inside WSL; Windows executables use native Windows CLI installations.
+
+```text
+chorus doctor
+chorus login claude
+chorus login codex
+chorus login agy
+```
+
+For remote/browserless sign-in, use `chorus login codex --device` or
+`chorus login agy --device`. Claude uses its own normal login instructions.
+Chorus stores **no passwords, API keys, or login tokens**. Each official CLI owns
+its credentials. A login-status check is not a guarantee of quota or model access.
+
+Before an interactive consultation, Chorus offers to reconnect assistants whose
+login status reports sign-in is needed. If sign-in expires during a question, it
+can reconnect and retry just that failed answer. Successful answers remain saved.
+Generic network/quota failures are not automatically treated as login failures.
+
+## Ask and discuss
+
+```text
+chorus "How can I build a consistent reading habit?"
+chorus --host claude "Compare two approaches to learning a language."
+chorus --mode project "Review this project's architecture."
+chorus --timeout 180 "Compare SQLite and PostgreSQL for a hobby app."
+```
+
+Run `chorus` alone for a friendly multiline question prompt. Finish with a dot
+on a line by itself. First launch offers setup. Alternatively pipe a question in:
+
+```sh
+printf '%s\n' 'How can I read more consistently?' | chorus
+```
+
+PowerShell:
+
+```powershell
+'How can I read more consistently?' | .\chorus.exe
+```
+
+The interactive discussion reconnects to the terminal after reading piped input.
+Use `chorus ask "setup"` to ask about a word that is also a command. Options work
+before or after the question; `--` ends option parsing.
+
+General mode uses a separate empty folder and asks for plain-language answers.
+It avoids the caller's repository context, but personal/global agent settings
+can still apply. Project mode retains the current folder for read-only inspection.
+Claude has no tools during general fan-out and Read/Glob/Grep during project
+fan-out; Codex uses its read-only sandbox; agy uses its sandbox. These are CLI
+controls, not an OS security boundary for hooks, plugins, remote tools or agent
+session writes. The prompt requests analysis only, with no external actions.
+
+Progress shows startup, arriving answers and a waiting update every ten seconds.
+For agy, a local submission acknowledgement is shown when its log reports it;
+this depends on agy's log format and is not proof of remote model progress.
+The default timeout is **120 seconds per answer**, with `--timeout 0` for no
+limit. Timed-out background process trees are terminated. The final interactive
+chat has no time limit. Ctrl-C during fan-out cancels workers and retains files.
+On Linux/macOS, workers get a separate session so agy's terminal probes cannot
+stop a background run. The interactive host inherits the normal terminal.
+
+If the chosen host failed or is not signed in, Chorus offers another signed-in
+host. It never silently changes your preferred host for future discussions.
+
+## Saved questions and recovery
+
+```text
+chorus history
+chorus resume
+chorus resume RUN_ID --host codex
+chorus retry
+chorus retry RUN_ID --timeout 180
+chorus --no-interactive "A question to save for later"
+```
+
+`resume` opens a fresh discussion seeded with saved answers; it does **not**
+restore the exact transcript of your previous follow-up chat. That transcript
+belongs to the host CLI. `retry` asks only assistants with failed or empty answers.
+Before overwriting their current answer files, it archives the previous attempt.
+No answers are automatically deleted. `--no-interactive` disables login/recovery
+prompts and chat handoff, so it also works in CI or without a terminal.
+
+Each run contains:
+
+- `query.txt`, plus `claude.md`, `codex.md`, and `agy.md`.
+- Each assistant's `.err` diagnostic log and `.status` exit code; `agy.log` adds
+  agy's internal startup details. Diagnostic output may include routine progress.
+- `run.json`, `summary.txt`, and `synthesis.txt` for reopening and diagnosis.
+- `attempts/` when an answer was retried.
+
+Default storage is your OS's user cache directory under `chorus/runs`. Existing
+`~/.cache/multi-consult` storage is reused when present, and old Bash-created runs
+are readable without executing their `resume.sh` scripts. Set `CHORUS_DIR`, the
+legacy `MULTI_CONSULT_DIR`, or `--base-dir` to choose a different location.
+Use the same base directory for history/resume/retry. An absolute run path works
+too. Use a non-cache location if your system automatically clears cache folders.
+
+Preferences live in the OS's user config directory under `chorus/config.json`;
+`CHORUS_CONFIG_DIR` overrides that folder. Only the preferred host is stored.
+General-mode working folders are retained under the system temp directory. If the
+OS removes one, resume recreates it. Run files contain your questions and answers;
+Unix file permissions restrict them to your account. Windows uses inherited ACLs.
+
+Batch completion returns 0 even if an individual assistant failed; inspect
+`run.json` or `.status` files for per-agent outcomes. Usage errors return 2,
+other command errors return 1, and a cancelled fan-out returns 130.
+
+## Build and verify
+
+Development requires Go 1.25 or newer. Release packaging also uses Python 3;
+neither is required to run the executable. There are no external Go dependencies.
+
+```sh
+go test ./...
+go vet ./...
+go build -o chorus .
+python3 scripts/build.py 0.2.0
+```
+
+`scripts/build.py` produces six ZIP archives and `dist/SHA256SUMS` without CGO.
+Set `GO=/path/to/go` to choose a toolchain. The GitHub Actions workflow runs native
+subprocess tests on Linux, macOS and Windows before packaging artifacts. It does
+not publish releases or upload account credentials. The tests use fake assistants
+and never consume model credits or access real accounts.
+
+Locally cross-compiling a Windows/macOS binary is not the same as running it on
+that OS. Real assistant integration must also be verified on each target OS;
+platform-specific assistant availability, sandbox and login behavior may differ.
+
+The old implementation is preserved in `scripts/chorus-legacy.sh` for reference.

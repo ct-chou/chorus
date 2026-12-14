@@ -1,0 +1,438 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+)
+
+// The test binary doubles as three tiny CLI programs on every OS. This exercises
+// real subprocesses, argv boundaries, filesystem writes and timeouts, not mocks
+// of the implementation's internal functions.
+func TestMain(m *testing.M) {
+	name := strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe")
+	if os.Getenv("CHORUS_TEST_HELPER") == "1" && validAgent(name) {
+		os.Exit(fakeAgent(name))
+	}
+	os.Exit(m.Run())
+}
+func fakeAgent(name string) int {
+	dir := os.Getenv("CHORUS_TEST_CAPTURE")
+	args := os.Args[1:]
+	joined := strings.Join(args, " ")
+	login := strings.Contains(joined, "login") && !strings.Contains(joined, "status")
+	if strings.Contains(joined, "status") {
+		if os.Getenv("CHORUS_TEST_EXPIRED") == name {
+			if _, err := os.Stat(filepath.Join(dir, name+".login")); err != nil {
+				return 1
+			}
+		}
+		return 0
+	}
+	if login {
+		_ = write(filepath.Join(dir, name+".login"), "signed in")
+		return 0
+	}
+	cwd, _ := os.Getwd()
+	b, _ := json.Marshal(map[string]any{"args": args, "cwd": cwd, "start": time.Now().UnixNano()})
+	f, _ := os.OpenFile(filepath.Join(dir, name+".calls"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	fmt.Fprintln(f, string(b))
+	f.Close()
+	if os.Getenv("CHORUS_TEST_SLEEP") == name {
+		time.Sleep(30 * time.Second)
+	}
+	if os.Getenv("CHORUS_TEST_FAIL") == name {
+		fmt.Fprintln(os.Stderr, "service unavailable")
+		return 7
+	}
+	if os.Getenv("CHORUS_TEST_EXPIRED") == name {
+		if _, err := os.Stat(filepath.Join(dir, name+".login")); err != nil {
+			fmt.Fprintln(os.Stderr, "Please sign in")
+			return 1
+		}
+	}
+	time.Sleep(200 * time.Millisecond)
+	fmt.Println("Answer from", name)
+	return 0
+}
+func helpers(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bin with spaces")
+	if err := os.Mkdir(bin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range names {
+		ext := ""
+		if runtime.GOOS == "windows" {
+			ext = ".exe"
+		}
+		src, err := os.Open(self)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dst, err := os.OpenFile(filepath.Join(bin, n+ext), os.O_CREATE|os.O_WRONLY, 0700)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = io.Copy(dst, src)
+		src.Close()
+		dst.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("CHORUS_TEST_HELPER", "1")
+	// Race-instrumented helper binaries otherwise sleep one second at exit,
+	// which is unrelated to the agent timeout behavior under test.
+	t.Setenv("GORACE", "atexit_sleep_ms=0")
+	t.Setenv("CHORUS_TEST_CAPTURE", dir)
+	t.Setenv("CHORUS_CONFIG_DIR", filepath.Join(dir, "config"))
+	return dir
+}
+func testRun(t *testing.T, mode string) *Run {
+	t.Helper()
+	dir := t.TempDir()
+	r := &Run{Dir: dir, ID: filepath.Base(dir), Created: time.Now(), Question: "What about A & B? 'quotes' \"double\" %PATH% $HOME\n第二行", Mode: mode, Host: "agy", Timeout: 3, Results: map[string]Result{}}
+	if mode == "project" {
+		r.Workspace = t.TempDir()
+	}
+	if err := workspace(r); err != nil {
+		t.Fatal(err)
+	}
+	if mode == "general" {
+		t.Cleanup(func() { os.RemoveAll(r.Workspace) })
+	}
+	if err := write(filepath.Join(dir, "query.txt"), r.Question); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+func fakeConsole(t *testing.T, a *App, input string) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "input")
+	if err := write(path, input); err != nil {
+		t.Fatal(err)
+	}
+	in, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := os.Create(filepath.Join(t.TempDir(), "console"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.in = in
+	a.out = out
+	a.reader = bufio.NewReader(in)
+	t.Cleanup(a.close)
+}
+func TestParallelAnswersAndArguments(t *testing.T) {
+	capture := helpers(t)
+	r := testRun(t, "general")
+	a := &App{output: io.Discard}
+	if err := a.fanout(context.Background(), r, names); err != nil {
+		t.Fatal(err)
+	}
+	var starts []int64
+	for _, n := range names {
+		v := r.Results[n]
+		if v.Code != 0 || v.Bytes == 0 {
+			t.Fatalf("%s: %+v", n, v)
+		}
+		for _, ext := range []string{".md", ".err", ".status"} {
+			if _, err := os.Stat(filepath.Join(r.Dir, n+ext)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var call struct {
+			Args  []string
+			Cwd   string
+			Start int64
+		}
+		if err := json.Unmarshal([]byte(strings.TrimSpace(read(filepath.Join(capture, n+".calls")))), &call); err != nil {
+			t.Fatal(err)
+		}
+		starts = append(starts, call.Start)
+		if call.Cwd != r.Workspace {
+			t.Fatalf("wrong working directory: %s", call.Cwd)
+		}
+		if call.Args[len(call.Args)-1] != questionPrompt(r) {
+			t.Fatalf("question not passed intact: %q", call.Args)
+		}
+		for _, arg := range call.Args {
+			if arg == "plan" {
+				t.Fatal("forced plan mode")
+			}
+		}
+		if n == "claude" {
+			if call.Args[2] != "" {
+				t.Fatalf("general mode enabled tools: %v", call.Args)
+			}
+		}
+	}
+	min, max := starts[0], starts[0]
+	for _, v := range starts {
+		if v < min {
+			min = v
+		}
+		if v > max {
+			max = v
+		}
+	}
+	if time.Duration(max-min) > 2*time.Second {
+		t.Fatal("agents did not start concurrently")
+	}
+	loaded, err := loadRun(r.Dir)
+	if err != nil || loaded.Question != r.Question {
+		t.Fatalf("metadata round trip failed: %v", err)
+	}
+	if !strings.Contains(read(filepath.Join(r.Dir, "synthesis.txt")), "Where the answers agree") {
+		t.Fatal("missing friendly synthesis")
+	}
+}
+func TestTimeoutAndFailureIsolation(t *testing.T) {
+	helpers(t)
+	t.Setenv("CHORUS_TEST_SLEEP", "agy")
+	t.Setenv("CHORUS_TEST_FAIL", "codex")
+	r := testRun(t, "general")
+	r.Timeout = 1
+	a := &App{output: io.Discard}
+	start := time.Now()
+	if err := a.fanout(context.Background(), r, names); err != nil {
+		t.Fatal(err)
+	}
+	if time.Since(start) > 8*time.Second {
+		t.Fatal("timeout did not stop process")
+	}
+	if r.Results["agy"].Code != 124 || r.Results["codex"].Code != 7 || r.Results["claude"].Code != 0 {
+		t.Fatal(r.Results)
+	}
+}
+func TestCancellation(t *testing.T) {
+	helpers(t)
+	t.Setenv("CHORUS_TEST_SLEEP", "agy")
+	r := testRun(t, "general")
+	r.Timeout = 0
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(150*time.Millisecond, cancel)
+	c := runAgent(ctx, r, "agy")
+	if c.err != nil || c.result.Code != 130 {
+		t.Fatalf("%+v", c)
+	}
+}
+func TestLoginAndSelectiveRetry(t *testing.T) {
+	capture := helpers(t)
+	t.Setenv("CHORUS_TEST_EXPIRED", "claude")
+	r := testRun(t, "general")
+	a := &App{output: io.Discard}
+	fakeConsole(t, a, "")
+	if err := a.fanout(context.Background(), r, names); err != nil {
+		t.Fatal(err)
+	}
+	if r.Results["claude"].State != "Sign-in needed" {
+		t.Fatal(r.Results)
+	}
+	if h := health(context.Background(), "claude"); h.State != "Sign-in needed" {
+		t.Fatal(h)
+	}
+	if err := a.login(context.Background(), "claude", false); err != nil {
+		t.Fatal(err)
+	}
+	options := Options{Command: "retry", Base: filepath.Dir(r.Dir), Args: []string{r.Dir}, NoInteractive: true, Host: "agy", Timeout: 3}
+	if err := a.run(context.Background(), options); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := loadRun(r.Dir)
+	if err != nil || loaded.Results["claude"].Code != 0 {
+		t.Fatalf("%v %+v", err, loaded)
+	}
+	for _, n := range names {
+		count := strings.Count(read(filepath.Join(capture, n+".calls")), "\n")
+		want := 1
+		if n == "claude" {
+			want = 2
+		}
+		if count != want {
+			t.Fatalf("%s ran %d times", n, count)
+		}
+	}
+	files, _ := filepath.Glob(filepath.Join(r.Dir, "attempts", "*", "claude", "claude.err"))
+	if len(files) != 1 || !strings.Contains(read(files[0]), "Please sign in") {
+		t.Fatal("original failed attempt was not retained")
+	}
+}
+func TestInteractiveHostsAndFallback(t *testing.T) {
+	for _, host := range names {
+		t.Run(host, func(t *testing.T) {
+			capture := helpers(t)
+			r := testRun(t, "general")
+			r.Host = host
+			a := &App{output: io.Discard}
+			fakeConsole(t, a, "")
+			for _, n := range names {
+				r.Results[n] = Result{Agent: n, Code: 0, Bytes: 1}
+			}
+			if err := a.handoff(context.Background(), r); err != nil {
+				t.Fatal(err)
+			}
+			calls := read(filepath.Join(capture, host+".calls"))
+			if !strings.Contains(calls, "synthesis.txt") {
+				t.Fatal(calls)
+			}
+			if strings.Contains(calls, "permission-mode") || strings.Contains(calls, "\"plan\"") {
+				t.Fatal("plan mode enabled")
+			}
+		})
+	}
+	t.Run("fallback", func(t *testing.T) {
+		capture := helpers(t)
+		t.Setenv("CHORUS_TEST_EXPIRED", "agy")
+		r := testRun(t, "general")
+		a := &App{output: io.Discard}
+		fakeConsole(t, a, "claude\n")
+		if err := a.handoff(context.Background(), r); err != nil {
+			t.Fatal(err)
+		}
+		if r.Host != "claude" || read(filepath.Join(capture, "claude.calls")) == "" {
+			t.Fatal("fallback host was not used")
+		}
+	})
+}
+func TestSetupAndHistory(t *testing.T) {
+	helpers(t)
+	var out bytes.Buffer
+	a := &App{output: &out}
+	fakeConsole(t, a, "codex\n")
+	if err := a.setup(context.Background(), Options{Host: "agy"}); err != nil {
+		t.Fatal(err)
+	}
+	if readConfig().Host != "codex" {
+		t.Fatal("host preference not saved")
+	}
+	r := testRun(t, "project")
+	if err := saveRun(r); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.run(context.Background(), Options{Command: "history", Base: filepath.Dir(r.Dir)}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), r.ID) {
+		t.Fatal("missing history entry")
+	}
+}
+func TestLegacyAndMissingWorkspace(t *testing.T) {
+	d := t.TempDir()
+	_ = write(filepath.Join(d, "query.txt"), "old question")
+	_ = write(filepath.Join(d, "mode.txt"), "general")
+	_ = write(filepath.Join(d, "workspace.txt"), filepath.Join(d, "gone"))
+	_ = write(filepath.Join(d, "claude.status"), "0\n")
+	_ = write(filepath.Join(d, "claude.md"), "answer")
+	r, err := loadRun(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = workspace(r); err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(r.Workspace)
+	if r.Results["claude"].State != "Ready" {
+		t.Fatal(r.Results)
+	}
+	r.Mode = "project"
+	r.Workspace = filepath.Join(d, "gone")
+	if workspace(r) == nil {
+		t.Fatal("missing project should fail")
+	}
+}
+func TestParsingAndModes(t *testing.T) {
+	helpers(t)
+	for _, args := range [][]string{{"--mode", "bad", "q"}, {"--timeout", "-1", "q"}, {"--host", "bad"}, {"--base-dir"}, {"--wat"}} {
+		if _, err := parse(args); err == nil {
+			t.Fatal(args)
+		}
+	}
+	o, err := parse([]string{"resume", "latest", "--host", "claude"})
+	if err != nil || !o.HostSet || o.Host != "claude" {
+		t.Fatal(o, err)
+	}
+	o, err = parse([]string{"--", "--literal"})
+	if err != nil || o.Args[0] != "--literal" {
+		t.Fatal(o, err)
+	}
+	r := testRun(t, "project")
+	if !strings.Contains(questionPrompt(r), "project inspection") {
+		t.Fatal("wrong project prompt")
+	}
+	if printArgs("claude", "project", "q", r.Dir, 5)[2] != "Read,Glob,Grep" {
+		t.Fatal("wrong project tools")
+	}
+	if authFailure("normal progress") {
+		t.Fatal("progress was mistaken for auth failure")
+	}
+}
+
+func TestPipedQuestionAndReconnectedHandoff(t *testing.T) {
+	helpers(t)
+	old := os.Stdin
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	question := "First line with 'quotes'\nSecond line & literal $text"
+	if _, err = writer.WriteString(question); err != nil {
+		t.Fatal(err)
+	}
+	writer.Close()
+	os.Stdin = reader
+	t.Cleanup(func() { os.Stdin = old; reader.Close() })
+	a := &App{output: io.Discard}
+	fakeConsole(t, a, "")
+	base := t.TempDir()
+	o := Options{Mode: "general", Host: "agy", Base: base, Timeout: 3, Args: []string{"-"}}
+	if err = a.ask(context.Background(), o); err != nil {
+		t.Fatal(err)
+	}
+	runs, err := listRuns(base)
+	if err != nil || len(runs) != 1 {
+		t.Fatal(runs, err)
+	}
+	t.Cleanup(func() { os.RemoveAll(runs[0].Workspace) })
+	if runs[0].Question != question {
+		t.Fatalf("piped question damaged: %q", runs[0].Question)
+	}
+}
+func TestMissingAssistantRetainsOtherAnswers(t *testing.T) {
+	helpers(t)
+	path, err := exec.LookPath("agy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", filepath.Dir(path))
+	r := testRun(t, "general")
+	a := &App{output: io.Discard}
+	if err = a.fanout(context.Background(), r, names); err != nil {
+		t.Fatal(err)
+	}
+	if r.Results["agy"].Code != 127 || r.Results["claude"].Code != 0 || r.Results["codex"].Code != 0 {
+		t.Fatal(r.Results)
+	}
+}

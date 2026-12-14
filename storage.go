@@ -1,0 +1,201 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+)
+
+type Config struct {
+	Host string `json:"host"`
+}
+type Result struct {
+	Agent  string `json:"agent"`
+	Code   int    `json:"exit_code"`
+	State  string `json:"state"`
+	Bytes  int64  `json:"bytes"`
+	Errors bool   `json:"diagnostics"`
+}
+type Run struct {
+	ID        string            `json:"id"`
+	Created   time.Time         `json:"created"`
+	Question  string            `json:"question"`
+	Mode      string            `json:"mode"`
+	Host      string            `json:"host"`
+	Workspace string            `json:"workspace"`
+	Timeout   int               `json:"timeout_seconds"`
+	Results   map[string]Result `json:"results"`
+	Dir       string            `json:"-"`
+}
+
+func baseDir() string {
+	if s := os.Getenv("CHORUS_DIR"); s != "" {
+		return s
+	}
+	if s := os.Getenv("MULTI_CONSULT_DIR"); s != "" {
+		return s
+	}
+	home, _ := os.UserHomeDir()
+	// Continue discovering the existing Bash script's runs on this machine.
+	old := filepath.Join(home, ".cache", "multi-consult")
+	if st, err := os.Stat(old); err == nil && st.IsDir() {
+		return old
+	}
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		return filepath.Join(home, ".chorus", "runs")
+	}
+	return filepath.Join(cache, "chorus", "runs")
+}
+func configFile() string {
+	d := os.Getenv("CHORUS_CONFIG_DIR")
+	if d == "" {
+		d, _ = os.UserConfigDir()
+		d = filepath.Join(d, "chorus")
+	}
+	return filepath.Join(d, "config.json")
+}
+func readConfig() Config {
+	c := Config{Host: "agy"}
+	b, err := os.ReadFile(configFile())
+	if err == nil {
+		_ = json.Unmarshal(b, &c)
+	}
+	if !validAgent(c.Host) {
+		c.Host = "agy"
+	}
+	return c
+}
+func write(path, text string) error { return os.WriteFile(path, []byte(text), 0600) }
+func saveJSON(path string, v any) error {
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(filepath.Dir(path), ".chorus-save-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer os.Remove(tmp)
+	if _, err = f.Write(append(b, '\n')); err != nil {
+		f.Close()
+		return err
+	}
+	if err = f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+func saveRun(r *Run) error { return saveJSON(filepath.Join(r.Dir, "run.json"), r) }
+func size(path string) int64 {
+	st, err := os.Stat(path)
+	if err != nil {
+		return 0
+	}
+	return st.Size()
+}
+func read(path string) string { b, _ := os.ReadFile(path); return string(b) }
+func loadRun(dir string) (*Run, error) {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
+	r := &Run{Dir: abs, Results: map[string]Result{}}
+	if b, err := os.ReadFile(filepath.Join(abs, "run.json")); err == nil {
+		if err = json.Unmarshal(b, r); err != nil {
+			return nil, fmt.Errorf("cannot read saved discussion: %w", err)
+		}
+		if r.Mode != "general" && r.Mode != "project" {
+			return nil, fmt.Errorf("invalid mode in saved discussion")
+		}
+		if r.Results == nil {
+			r.Results = map[string]Result{}
+		}
+		return r, nil
+	}
+	// Import pre-binary runs without executing their generated resume.sh.
+	b, err := os.ReadFile(filepath.Join(abs, "query.txt"))
+	if err != nil {
+		return nil, fmt.Errorf("not a saved Chorus discussion: %s", abs)
+	}
+	r.ID = filepath.Base(abs)
+	r.Question = strings.TrimSpace(string(b))
+	r.Host = "agy"
+	r.Mode = strings.TrimSpace(read(filepath.Join(abs, "mode.txt")))
+	if r.Mode != "general" && r.Mode != "project" {
+		r.Mode = "general"
+	}
+	r.Workspace = strings.TrimSpace(read(filepath.Join(abs, "workspace.txt")))
+	st, _ := os.Stat(abs)
+	r.Created = st.ModTime()
+	for _, n := range names {
+		code := 1
+		fmt.Sscan(read(filepath.Join(abs, n+".status")), &code)
+		r.Results[n] = resultFor(abs, n, code)
+	}
+	return r, nil
+}
+func listRuns(base string) ([]*Run, error) {
+	entries, err := os.ReadDir(base)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var runs []*Run
+	for _, e := range entries {
+		if e.IsDir() {
+			if r, err := loadRun(filepath.Join(base, e.Name())); err == nil {
+				runs = append(runs, r)
+			}
+		}
+	}
+	sort.Slice(runs, func(i, j int) bool { return runs[i].Created.After(runs[j].Created) })
+	return runs, nil
+}
+func findRun(base, id string) (*Run, error) {
+	if id != "" && id != "latest" {
+		if filepath.IsAbs(id) || strings.ContainsAny(id, "/\\") {
+			return loadRun(id)
+		}
+		return loadRun(filepath.Join(base, id))
+	}
+	runs, err := listRuns(base)
+	if err != nil {
+		return nil, err
+	}
+	if len(runs) == 0 {
+		return nil, fmt.Errorf("no saved discussions yet")
+	}
+	return runs[0], nil
+}
+func workspace(r *Run) error {
+	if r.Mode == "project" {
+		st, err := os.Stat(r.Workspace)
+		if err != nil || !st.IsDir() {
+			return fmt.Errorf("project folder no longer exists: %s", r.Workspace)
+		}
+		return nil
+	}
+	// A neutral workspace lives outside any user-selected repository/base folder.
+	if r.Workspace != "" {
+		if st, err := os.Stat(r.Workspace); err == nil && st.IsDir() {
+			return nil
+		}
+	}
+	d, err := os.MkdirTemp("", "chorus-general-")
+	if err != nil {
+		return err
+	}
+	r.Workspace = d
+	return nil
+}
