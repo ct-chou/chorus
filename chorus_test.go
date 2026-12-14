@@ -436,3 +436,41 @@ func TestMissingAssistantRetainsOtherAnswers(t *testing.T) {
 		t.Fatal(r.Results)
 	}
 }
+
+func TestHelpAndQuickstart(t *testing.T) {
+	if os.Getenv("CHORUS_TEST_ENTRY") == "1" {
+		os.Args = os.Args[2:]
+		os.Exit(entry())
+	}
+	t.Setenv("CHORUS_TEST_ENTRY", "1")
+	t.Setenv("CHORUS_CONFIG_DIR", t.TempDir())
+	t.Setenv("GORACE", "atexit_sleep_ms=0")
+	for _, tc := range []struct {
+		args string
+		want string
+		code int
+	}{
+		{"help", usage, 0}, {"--help", usage, 0}, {"-h", usage, 0},
+		{"quickstart", quickStart, 0}, {"quickstart --help", usage, 0},
+		{"quickstart --version", "Chorus " + version + "\n", 0},
+		{"help --version", "Chorus " + version + "\n", 0},
+		{"help foo", "Chorus: help does not accept positional arguments\n", 2},
+		{"help foo bar", "Chorus: help does not accept positional arguments\n", 2},
+		{"quickstart foo", "Chorus: quickstart does not accept positional arguments\n", 2},
+	} {
+		t.Run(tc.args, func(t *testing.T) {
+			args := append([]string{"-test.run=^TestHelpAndQuickstart$", "--"}, strings.Fields(tc.args)...)
+			cmd := exec.Command(os.Args[0], args...)
+			out, err := cmd.CombinedOutput()
+			if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != tc.code || string(out) != tc.want {
+				t.Fatalf("unexpected exit or output (%v): %q", err, out)
+			}
+		})
+	}
+	for _, word := range []string{"help", "quickstart"} {
+		o, err := parse([]string{"ask", word})
+		if err != nil || o.Command != "ask" || len(o.Args) != 1 || o.Args[0] != word {
+			t.Fatal(o, err)
+		}
+	}
+}

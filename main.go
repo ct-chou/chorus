@@ -137,11 +137,15 @@ func parse(args []string) (Options, error) {
 	if o.Base == "" {
 		return o, fmt.Errorf("base directory cannot be empty")
 	}
-	if o.Command != "ask" && len(o.Args) > 1 {
-		return o, fmt.Errorf("%s accepts at most one argument", o.Command)
-	}
-	if (o.Command == "setup" || o.Command == "doctor" || o.Command == "history" || o.Command == "install") && len(o.Args) > 0 {
-		return o, fmt.Errorf("%s does not accept a question", o.Command)
+	switch o.Command {
+	case "help", "quickstart", "setup", "doctor", "history", "install":
+		if len(o.Args) > 0 {
+			return o, fmt.Errorf("%s does not accept positional arguments", o.Command)
+		}
+	case "login", "resume", "retry":
+		if len(o.Args) > 1 {
+			return o, fmt.Errorf("%s accepts at most one argument", o.Command)
+		}
 	}
 	return o, nil
 }
@@ -208,23 +212,27 @@ func entry() int {
 		fmt.Fprintln(os.Stderr, "Chorus:", err)
 		return 2
 	}
-	if o.Command == "quickstart" && !o.Help {
-		fmt.Print(quickStart)
-		return 0
-	}
-	if o.Help || o.Command == "help" {
+	switch {
+	case o.Help:
 		fmt.Print(usage)
-		return 0
-	}
-	if o.Version {
+	case o.Version:
 		fmt.Println("Chorus", version)
-		return 0
+	case o.Command == "help":
+		fmt.Print(usage)
+	case o.Command == "quickstart":
+		fmt.Print(quickStart)
+	default:
+		return runCommand(o)
 	}
+	return 0
+}
+
+func runCommand(o Options) int {
 	a := &App{output: os.Stdout}
 	defer a.close()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	err = a.run(ctx, o)
+	err := a.run(ctx, o)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "Chorus:", err)
 		if errors.Is(err, context.Canceled) {
