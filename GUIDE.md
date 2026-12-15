@@ -210,6 +210,8 @@ chorus resume
 chorus resume RUN_ID --host codex
 chorus retry
 chorus retry RUN_ID --timeout 180
+chorus delete RUN_ID
+chorus delete latest
 chorus --no-interactive "A question to save for later"
 ```
 
@@ -217,8 +219,27 @@ chorus --no-interactive "A question to save for later"
 restore the exact transcript of your previous follow-up chat. That transcript
 belongs to the host CLI. `retry` asks only assistants with failed or empty answers.
 Before overwriting their current answer files, it archives the previous attempt.
-No answers are automatically deleted. `--no-interactive` disables login/recovery
+No answers are deleted unless you delete them. `--no-interactive` disables login/recovery
 prompts and chat handoff, so it also works in CI or without a terminal.
+
+### Deleting saved questions
+
+In the browser, open a question and choose **Delete**, or choose **Select** above
+the history list, tick several questions, and choose **Delete selected**. In a
+terminal, `chorus delete RUN_ID` (or `latest`) shows the question and asks before
+deleting; it refuses with `--no-interactive`.
+
+Deleting is permanent and can't be undone. It removes the question, every
+answer, retried attempts, the browser follow-up chat, and the question's working
+folder in the system temp directory. A project question's folder is your
+project, so it is never touched. Follow-up chats you had in the terminal
+(`chorus resume`, or the chat after a question) are stored by Claude Code, Codex,
+or agy themselves; delete those in that tool if you need to.
+
+A question with answers still arriving can't be deleted until you stop it. If a
+file from the question is open in another program, Windows may refuse; nothing
+is deleted, and you can close the file and try again. Unavailable questions can
+be deleted too.
 
 If history marks a discussion unavailable, Chorus cannot verify its saved data.
 Retry and resume stop before contacting assistants. You can still read the
@@ -245,8 +266,8 @@ too. Use a non-cache location if your system automatically clears cache folders.
 
 Preferences live in the OS's user config directory under `chorus/config.json`;
 `CHORUS_CONFIG_DIR` overrides that folder. Preferences include enabled assistants and the preferred host.
-General-mode working folders are retained under the system temp directory. If the
-OS removes one, resume recreates it. Run files contain your questions and answers;
+General-mode working folders are kept under the system temp directory until you
+delete the question. If the OS removes one, resume recreates it. Run files contain your questions and answers;
 Unix file permissions restrict them to your account. Windows uses inherited ACLs.
 
 Batch completion returns 0 even if an individual assistant failed; inspect
