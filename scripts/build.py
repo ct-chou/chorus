@@ -35,7 +35,9 @@ with tempfile.TemporaryDirectory(dir=target) as staging:
             folder.mkdir(exist_ok=True)
             binary = folder / ("chorus.exe" if system == "windows" else "chorus")
             subprocess.run(
-                [go, "build", "-trimpath", "-ldflags", "-s -w", "-o", str(binary), "."],
+                # Symbols stay in: stripped Go binaries trip antivirus ML models
+                # (Defender flagged 0.4.0 as Trojan:Win32/Bearfoos.B!ml).
+                [go, "build", "-trimpath", "-o", str(binary), "."],
                 cwd=root, env=dict(os.environ, CGO_ENABLED="0", GOOS=system, GOARCH=arch), check=True,
             )
             archive = dist / f"{label}.zip"

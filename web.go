@@ -15,7 +15,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -189,7 +188,7 @@ func (a *App) serveUI(ctx context.Context, o Options) error {
 	if saveJSON(uiInstanceFile(ws.base), uiInstance{PID: os.Getpid(), Port: port, Token: ws.token}) == nil {
 		defer removeUIInstance(ws.base, ws.token)
 	}
-	a.say("Chorus local UI running at:")
+	a.say("Chorus %s is running at:", version)
 	a.say("  %s", url)
 	a.say("Press Ctrl+C to stop.")
 	if !o.NoOpen {
@@ -219,22 +218,6 @@ func (a *App) serveUI(ctx context.Context, o Options) error {
 	ws.wg.Wait()
 	a.say("Chorus stopped.")
 	return nil
-}
-
-func openBrowser(url string) {
-	var cmd *exec.Cmd
-	switch runtime.GOOS {
-	case "windows":
-		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", url)
-	case "darwin":
-		cmd = exec.Command("open", url)
-	default:
-		if os.Getenv("DISPLAY") == "" && os.Getenv("WAYLAND_DISPLAY") == "" {
-			return
-		}
-		cmd = exec.Command("xdg-open", url)
-	}
-	_ = cmd.Start()
 }
 
 func (s *webServer) handler() http.Handler {
