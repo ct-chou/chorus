@@ -39,10 +39,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.x'
-      - run: python3 scripts/build.py 0.2.1
+      - id: release
+        run: |
+          python3 scripts/build.py
+          echo "version=$(cat VERSION)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         with:
-          name: chorus-0.2.1-all-platforms
+          name: chorus-${{ steps.release.outputs.version }}-all-platforms
           path: |
-            dist/*.zip
+            dist/chorus-${{ steps.release.outputs.version }}-*.zip
             dist/SHA256SUMS

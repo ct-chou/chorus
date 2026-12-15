@@ -197,8 +197,10 @@ neither is required to run the executable. There are no external Go dependencies
 go test ./...
 go vet ./...
 go build -o chorus .
-python3 scripts/build.py 0.2.1
+python3 scripts/build.py
 ```
+
+Update the root `VERSION` file once per release. The executable, filenames and CI artifact use that version. After a successful build, older Chorus release ZIPs in `dist` are removed.
 
 `scripts/build.py` produces six ZIP archives and `dist/SHA256SUMS` without CGO.
 Set `GO=/path/to/go` to choose a toolchain. The GitHub Actions workflow runs native
