@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"strconv"
 	"syscall"
+	"unsafe"
 )
 
 // CLI discovery resolves supported npm shims to Node scripts before this call.
@@ -27,6 +28,24 @@ func killTree(cmd *exec.Cmd) {
 // interruptAttached stops a foreground sign-in and any CLI it launched, so the
 // console window can close when Chorus exits.
 func interruptAttached(cmd *exec.Cmd) { killTree(cmd) }
+
+var shellExecute = syscall.NewLazyDLL("shell32.dll").NewProc("ShellExecuteW")
+
+// openBrowser asks Windows to open the URL in the default browser, the way
+// ordinary applications do. rundll32 url.dll,FileProtocolHandler also works but
+// is a pattern antivirus models associate with malware.
+func openBrowser(url string) {
+	verb, err := syscall.UTF16PtrFromString("open")
+	if err != nil {
+		return
+	}
+	target, err := syscall.UTF16PtrFromString(url)
+	if err != nil {
+		return
+	}
+	const swShowNormal = 1
+	_, _, _ = shellExecute.Call(0, uintptr(unsafe.Pointer(verb)), uintptr(unsafe.Pointer(target)), 0, 0, swShowNormal)
+}
 func console() (*os.File, *os.File, error) {
 	in, err := os.OpenFile("CONIN$", os.O_RDWR, 0)
 	if err != nil {

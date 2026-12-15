@@ -5,6 +5,7 @@ package main
 import (
 	"os"
 	"os/exec"
+	"runtime"
 	"syscall"
 )
 
@@ -26,6 +27,18 @@ func interruptAttached(cmd *exec.Cmd) {
 	if cmd.Process != nil {
 		_ = cmd.Process.Signal(syscall.SIGTERM)
 	}
+}
+
+// openBrowser shows a URL in the default browser, if there is a desktop.
+func openBrowser(url string) {
+	if runtime.GOOS == "darwin" {
+		_ = exec.Command("open", url).Start()
+		return
+	}
+	if os.Getenv("DISPLAY") == "" && os.Getenv("WAYLAND_DISPLAY") == "" {
+		return
+	}
+	_ = exec.Command("xdg-open", url).Start()
 }
 func console() (*os.File, *os.File, error) {
 	f, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
