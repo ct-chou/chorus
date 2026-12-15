@@ -728,3 +728,27 @@ func TestWebQuitStopsRunningLogin(t *testing.T) {
 		t.Fatalf("interrupted sign-in recorded %q", st)
 	}
 }
+
+func TestIndexHasQuitAndSignIn(t *testing.T) {
+	ws, ts, _ := newTestWebServer(t)
+	req, _ := http.NewRequest("GET", ts.URL+"/", nil)
+	req.AddCookie(&http.Cookie{Name: "chorus_token", Value: ws.token})
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	page := string(b)
+	for _, want := range []string{
+		`id="quitBtn"`, `id="mobileQuitBtn"`, `'/api/quit'`, `/api/login/`, `data-login=`, `installLinks`,
+		"Chorus has stopped. You can close this tab.",
+		"Answers are still arriving. Stop Chorus anyway? Saved answers stay in history and you can retry the rest later.",
+		"Follow the steps in your browser. If it asks for a code, look at the Chorus window.",
+		"Install agy from your Antigravity distribution.",
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("page is missing %q", want)
+		}
+	}
+}

@@ -214,6 +214,10 @@
   .agent-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-2); }
   .agent-row-left { display: flex; align-items: center; gap: 10px; }
   .hint-text { font-size: 12px; color: var(--text-muted); }
+  .strip-actions { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; font-size: 12px; color: var(--text-muted); }
+  .link-btn { background: none; border: none; padding: 0; color: var(--accent); font: inherit; font-weight: 600; cursor: pointer; text-decoration: underline; }
+  .link-btn:disabled { color: var(--text-muted); cursor: default; text-decoration: none; }
+  .stopped-page { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 2rem; text-align: center; color: var(--text); background: var(--bg); font-size: 18px; }
 
   .toast { position: fixed; bottom: 18px; right: 18px; background: var(--text); color: var(--surface); padding: 9px 14px; border-radius: 9px; font-size: 13px; font-weight: 500; box-shadow: var(--shadow); z-index: 60; }
   .hidden { display: none !important; }
@@ -238,6 +242,7 @@
         <div style="display:flex;gap:6px">
           <button class="icon-btn" id="themeBtn" title="Toggle light/dark theme">Theme</button>
           <button class="icon-btn" id="settingsBtn" title="Assistants & settings">Settings</button>
+          <button class="icon-btn" id="quitBtn" title="Stop Chorus">Quit</button>
         </div>
       </div>
       <button class="primary-btn" id="newBtn">+ New question</button>
@@ -255,6 +260,7 @@
       <button class="icon-btn" id="menuBtn">☰ History</button>
       <strong>Chorus</strong>
       <button class="icon-btn" id="mobileNewBtn">+ New</button>
+      <button class="icon-btn" id="mobileQuitBtn" title="Stop Chorus">Quit</button>
     </div>
     <div class="main-scroll" id="mainScroll">
       <div id="globalError" class="banner error hidden"></div>
@@ -284,6 +290,7 @@
   const token = document.querySelector('meta[name="chorus-token"]')?.content || '';
   const state = {
     meta: null,
+    stopped: false,
     health: null,
     healthLoading: false,
     selectedRunId: null,
@@ -325,6 +332,7 @@
   }
 
   function showError(msg) {
+    if (state.stopped) return;
     const el = document.getElementById('globalError');
     if (!msg) {
       el.classList.add('hidden');
@@ -515,6 +523,67 @@
     return 'err';
   }
 
+  // What an assistant that is not ready needs: a sign-in or an install.
+  function agentAction(n, st) {
+    const login = state.meta?.logins?.[n];
+    if (login === 'running') {
+      return 'Follow the steps in your browser. If it asks for a code, look at the Chorus window.';
+    }
+    if (st === 'Sign-in needed') {
+      return `<button class="link-btn" type="button" data-login="${esc(n)}">Sign in</button>`;
+    }
+    if (st === 'Not installed / unavailable') {
+      const link = state.meta?.installLinks?.[n];
+      return link
+        ? `<a href="${esc(link)}" target="_blank" rel="noopener">Install</a>`
+        : (n === 'agy' ? 'Install agy from your Antigravity distribution.' : '');
+    }
+    return '';
+  }
+
+  function renderAgentViews() {
+    renderHealthStrip();
+    if (!document.getElementById('settingsModal').classList.contains('hidden')) renderSettingsBody();
+  }
+
+  async function startLogin(n) {
+    showError('');
+    try {
+      await api(`/api/login/${encodeURIComponent(n)}`, { method: 'POST' });
+    } catch (err) {
+      showError(err.message);
+      return;
+    }
+    state.meta.logins = Object.assign({}, state.meta.logins, { [n]: 'running' });
+    renderAgentViews();
+    pollLogin(n);
+  }
+
+  async function pollLogin(n) {
+    if (state.stopped) return;
+    await refreshState();
+    const st = state.meta?.logins?.[n];
+    if (st === 'running') {
+      setTimeout(() => pollLogin(n), 2000);
+      return;
+    }
+    if (st === 'failed') showError(`${n} sign-in did not finish. Try again, or run chorus login ${n} in a terminal.`);
+    await refreshHealth();
+  }
+
+  async function quitChorus() {
+    const busy = (state.meta?.runs || []).some(r => r.active) || Boolean(state.runDetail?.job?.active);
+    if (busy && !confirm('Answers are still arriving. Stop Chorus anyway? Saved answers stay in history and you can retry the rest later.')) return;
+    state.stopped = true;
+    stopPolling();
+    try {
+      await api('/api/quit', { method: 'POST' });
+    } catch {
+      // The server may already be gone; the result is the same.
+    }
+    document.body.innerHTML = '<div class="stopped-page">Chorus has stopped. You can close this tab.</div>';
+  }
+
   function renderHealthStrip() {
     const el = document.getElementById('healthStrip');
     const cfg = state.meta?.config || { enabled: [] };
@@ -532,6 +601,13 @@
       const title = st ? `${n}: ${st}` : `${n}: checking…`;
       return `<span class="health-pill ${enabled.has(n) ? '' : 'disabled'}" title="${esc(title)}"><span class="dot ${cls}"></span>${esc(n)}</span>`;
     }).join('');
+    if (!state.healthLoading) {
+      const actions = all.filter(n => enabled.has(n)).map(n => {
+        const action = agentAction(n, map[n]);
+        return action ? `<div>${esc(n)}: ${action}</div>` : '';
+      }).join('');
+      if (actions) el.innerHTML += `<div class="strip-actions">${actions}</div>`;
+    }
     if (state.meta?.version) {
       document.getElementById('versionLabel').textContent = `Chorus ${state.meta.version} · local only`;
     }
@@ -973,9 +1049,10 @@
   }
 
   async function loadRunDetail(id) {
+    if (state.stopped) return;
     try {
       const data = await api(`/api/runs/${encodeURIComponent(id)}`);
-      if (state.selectedRunId !== id) return;
+      if (state.stopped || state.selectedRunId !== id) return;
       const wasActive = Boolean(state.runDetail?.job?.active);
       state.runDetail = data;
       renderRun();
@@ -1003,8 +1080,11 @@
   }
 
   async function refreshState() {
+    if (state.stopped) return;
     try {
-      state.meta = await api('/api/state');
+      const meta = await api('/api/state');
+      if (state.stopped) return;
+      state.meta = meta;
       renderHistory();
       renderHealthStrip();
       if (!state.selectedRunId) renderComposer();
@@ -1014,6 +1094,7 @@
   }
 
   async function refreshHealth() {
+    if (state.stopped) return;
     state.healthLoading = true;
     renderHealthStrip();
     if (!document.getElementById('settingsModal').classList.contains('hidden')) renderSettingsBody();
@@ -1024,8 +1105,7 @@
       state.health = [];
     } finally {
       state.healthLoading = false;
-      renderHealthStrip();
-      if (!document.getElementById('settingsModal').classList.contains('hidden')) renderSettingsBody();
+      if (!state.stopped) renderAgentViews();
     }
   }
 
@@ -1048,8 +1128,10 @@
     const rows = all.map(n => {
       const st = state.healthLoading ? 'Checking…' : (healthMap[n] || 'Unknown');
       const cls = state.healthLoading ? 'live' : stateClass(st);
-      const hint = st === 'Sign-in needed'
-        ? `<div class="hint-text">Reconnect in terminal: <code>chorus login ${esc(n)}</code></div>`
+      const action = state.healthLoading ? '' : agentAction(n, st);
+      const hint = action
+        ? `<div class="hint-text">${action}</div>` + (st === 'Sign-in needed'
+          ? `<div class="hint-text">Or in a terminal: <code>chorus login ${esc(n)}</code></div>` : '')
         : '';
       return `<div class="agent-row">
         <div class="agent-row-left">
@@ -1116,6 +1198,15 @@
   document.getElementById('refreshHealthBtn').onclick = refreshHealth;
   document.getElementById('saveSettingsBtn').onclick = saveSettings;
   document.getElementById('settingsModal').onclick = (e) => { if (e.target.id === 'settingsModal') closeSettings(); };
+  document.getElementById('quitBtn').onclick = quitChorus;
+  document.getElementById('mobileQuitBtn').onclick = quitChorus;
+  document.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-login]');
+    if (btn) {
+      btn.disabled = true;
+      startLogin(btn.dataset.login);
+    }
+  });
 
   // Boot
   refreshState().then(() => refreshHealth());
