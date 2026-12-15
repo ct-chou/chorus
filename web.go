@@ -505,17 +505,7 @@ func (s *webServer) handleConfig(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"config": cfg})
 }
 
-func (s *webServer) safeRunDir(id string) (string, error) {
-	if id == "" || id == "." || id == ".." || strings.ContainsAny(id, "/\\") {
-		return "", fmt.Errorf("invalid discussion ID")
-	}
-	dir := filepath.Join(s.base, id)
-	rel, err := filepath.Rel(s.base, dir)
-	if err != nil || rel == "." || strings.HasPrefix(rel, "..") || strings.ContainsAny(rel, "/\\") {
-		return "", fmt.Errorf("invalid discussion ID")
-	}
-	return dir, nil
-}
+func (s *webServer) safeRunDir(id string) (string, error) { return runDirIn(s.base, id) }
 
 func (s *webServer) handleAsk(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
