@@ -963,3 +963,13 @@ func TestStaleInstanceFileIsIgnored(t *testing.T) {
 	}
 	quitTestUI(t, url, done)
 }
+
+// Double-click users see this window, not chorus --version.
+func TestUIBannerShowsVersion(t *testing.T) {
+	helpers(t)
+	url, lines, done := startTestUI(t, t.TempDir())
+	if len(*lines) == 0 || (*lines)[0] != "Chorus "+version+" is running at:" {
+		t.Fatalf("first line: %q", *lines)
+	}
+	quitTestUI(t, url, done)
+}

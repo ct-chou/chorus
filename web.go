@@ -188,7 +188,7 @@ func (a *App) serveUI(ctx context.Context, o Options) error {
 	if saveJSON(uiInstanceFile(ws.base), uiInstance{PID: os.Getpid(), Port: port, Token: ws.token}) == nil {
 		defer removeUIInstance(ws.base, ws.token)
 	}
-	a.say("Chorus local UI running at:")
+	a.say("Chorus %s is running at:", version)
 	a.say("  %s", url)
 	a.say("Press Ctrl+C to stop.")
 	if !o.NoOpen {
