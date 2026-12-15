@@ -37,6 +37,7 @@ const usage = `Chorus — your assistants, one conversation.
   chorus history                    Browse saved questions and dates
   chorus resume [ID|latest]          Discuss saved answers without querying again
   chorus retry [ID|latest]           Retry only failed/missing answers, then discuss
+  chorus delete ID|latest            Permanently delete a saved question
   chorus ui                         Open the browser UI (options: --port, --no-open)
   chorus install                    Copy this executable into your user bin folder
 
@@ -100,7 +101,7 @@ func parse(args []string) (Options, error) {
 	explicit := false
 	if len(args) > 0 {
 		switch args[0] {
-		case "help", "quickstart", "ask", "setup", "doctor", "login", "history", "resume", "retry", "install", "ui":
+		case "help", "quickstart", "ask", "setup", "doctor", "login", "history", "resume", "retry", "delete", "install", "ui":
 			o.Command = args[0]
 			args = args[1:]
 			explicit = true
@@ -188,7 +189,7 @@ func parse(args []string) (Options, error) {
 		if len(o.Args) > 0 {
 			return o, fmt.Errorf("%s does not accept positional arguments", o.Command)
 		}
-	case "login", "resume", "retry":
+	case "login", "resume", "retry", "delete":
 		if len(o.Args) > 1 {
 			return o, fmt.Errorf("%s accepts at most one argument", o.Command)
 		}
@@ -291,6 +292,55 @@ func runCommand(o Options) int {
 	return 0
 }
 
+// deleteCommand permanently deletes one saved question after confirmation.
+func (a *App) deleteCommand(o Options) error {
+	if len(o.Args) != 1 {
+		return fmt.Errorf("delete needs a question ID or latest")
+	}
+	id := o.Args[0]
+	if id == "latest" {
+		r, err := findRun(o.Base, "latest")
+		if err != nil {
+			return err
+		}
+		id = filepath.Base(r.Dir)
+	}
+	dir, err := runDirIn(o.Base, id)
+	if err != nil {
+		return err
+	}
+	if o.NoInteractive {
+		return fmt.Errorf("delete needs confirmation; run it in a terminal")
+	}
+	if err := a.openConsole(); err != nil {
+		return err
+	}
+	r, err := loadRun(dir)
+	if err != nil {
+		r = &Run{Question: "[Unavailable — check saved discussion files]"}
+		if info, serr := os.Stat(dir); serr == nil {
+			r.Created = info.ModTime()
+		} else {
+			return errRunNotFound
+		}
+	}
+	q := []rune(strings.Join(strings.Fields(r.Question), " "))
+	if len(q) > 90 {
+		q = append(q[:90], '…')
+	}
+	a.say("%s  %s", r.Created.Local().Format("Jan 02 15:04"), string(q))
+	if !a.yes("Delete permanently?") {
+		a.say("Kept.")
+		return nil
+	}
+	cleanupDeleted(o.Base)
+	if err := deleteRun(o.Base, id); err != nil {
+		return err
+	}
+	a.say("Deleted.")
+	return nil
+}
+
 // holdOnError keeps a double-clicked window open long enough to read the error.
 func (a *App) holdOnError(o Options) {
 	if !o.Bare || a.openConsole() != nil {
@@ -333,6 +383,8 @@ func (a *App) run(ctx context.Context, o Options) error {
 			return fmt.Errorf("login requires an interactive terminal")
 		}
 		return a.login(ctx, o.Args[0], o.Device)
+	case "delete":
+		return a.deleteCommand(o)
 	case "history":
 		runs, err := listRuns(o.Base)
 		if err != nil {

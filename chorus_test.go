@@ -916,3 +916,40 @@ func TestDeleteDamagedRun(t *testing.T) {
 		t.Fatalf("damaged question not deleted: %v", err)
 	}
 }
+
+func TestDeleteCommand(t *testing.T) {
+	helpers(t)
+	base := t.TempDir()
+	r := savedRun(t, base, "general")
+	run := func(input string, o Options) (string, error) {
+		var out bytes.Buffer
+		a := &App{output: &out}
+		fakeConsole(t, a, input)
+		o.Command, o.Base, o.Host, o.Mode = "delete", base, "agy", "general"
+		err := a.run(context.Background(), o)
+		return out.String(), err
+	}
+
+	if out, err := run("n\n", Options{Args: []string{r.ID}}); err != nil || !strings.Contains(out, "Kept.") || !exists(r.Dir) {
+		t.Fatalf("answering n: %q %v (exists %t)", out, err, exists(r.Dir))
+	}
+	if _, err := run("y\n", Options{Args: []string{r.ID}, NoInteractive: true}); err == nil || !strings.Contains(err.Error(), "needs confirmation") || !exists(r.Dir) {
+		t.Fatalf("--no-interactive: %v (exists %t)", err, exists(r.Dir))
+	}
+	if _, err := run("y\n", Options{Args: []string{r.Dir}}); err == nil || !exists(r.Dir) {
+		t.Fatalf("a path must be refused: %v", err)
+	}
+	if out, err := run("y\n", Options{Args: []string{"latest"}}); err != nil || !strings.Contains(out, "Deleted.") || exists(r.Dir) {
+		t.Fatalf("answering y: %q %v (exists %t)", out, err, exists(r.Dir))
+	}
+	if _, err := run("y\n", Options{}); err == nil {
+		t.Fatal("delete without an ID must fail")
+	}
+
+	if _, err := parse([]string{"delete", "a", "b"}); err == nil {
+		t.Fatal("two IDs accepted")
+	}
+	if o, err := parse([]string{"delete", "latest"}); err != nil || o.Command != "delete" || o.Bare {
+		t.Fatalf("%+v %v", o, err)
+	}
+}
