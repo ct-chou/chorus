@@ -1,0 +1,410 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func newTestWebServer(t *testing.T) (*webServer, *httptest.Server, string) {
+	t.Helper()
+	base := filepath.Join(t.TempDir(), "runs")
+	cwd := t.TempDir()
+	ctx, cancel := context.WithCancel(context.Background())
+	ws, err := newWebServer(ctx, base, cwd, 10, 0)
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(ws.handler())
+	t.Cleanup(func() {
+		cancel()
+		ts.Close()
+		ws.wg.Wait()
+	})
+	return ws, ts, base
+}
+
+func apiReq(t *testing.T, ts *httptest.Server, token, method, path string, body any) *http.Response {
+	t.Helper()
+	var r *bytes.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r = bytes.NewReader(b)
+	} else {
+		r = bytes.NewReader(nil)
+	}
+	req, err := http.NewRequest(method, ts.URL+path, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if token != "" {
+		req.Header.Set("X-Chorus-Token", token)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp
+}
+
+func waitJobDone(t *testing.T, ts *httptest.Server, token, id string) map[string]any {
+	t.Helper()
+	deadline := time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline) {
+		resp := apiReq(t, ts, token, "GET", "/api/runs/"+id, nil)
+		var out map[string]any
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			resp.Body.Close()
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		job, _ := out["job"].(map[string]any)
+		if job == nil || job["active"] == false {
+			return out
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for job on run %s", id)
+	return nil
+}
+
+func TestParseUICommand(t *testing.T) {
+	helpers(t)
+	o, err := parse([]string{"ui", "--port", "8787", "--no-open"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.Command != "ui" || o.Port != 8787 || !o.NoOpen {
+		t.Fatalf("unexpected options: %+v", o)
+	}
+	if _, err := parse([]string{"ui", "--port", "99999"}); err == nil {
+		t.Fatal("expected invalid port error")
+	}
+	if _, err := parse([]string{"ui", "extra"}); err == nil {
+		t.Fatal("expected positional argument error for ui")
+	}
+}
+
+func TestWebSecurityAndAuth(t *testing.T) {
+	helpers(t)
+	ws, ts, _ := newTestWebServer(t)
+
+	// Unauthenticated root returns 403.
+	resp, err := http.Get(ts.URL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("GET / without token: got %d, want 403", resp.StatusCode)
+	}
+
+	// Token bootstrap sets cookie and redirects to /, then serves UI.
+	client := &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	resp, err = client.Get(ts.URL + "/?token=" + ws.token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("GET /?token=valid: got %d, want 303", resp.StatusCode)
+	}
+	var cookie *http.Cookie
+	for _, c := range resp.Cookies() {
+		if c.Name == "chorus_token" {
+			cookie = c
+		}
+	}
+	if cookie == nil || !cookie.HttpOnly || cookie.SameSite != http.SameSiteStrictMode {
+		t.Fatalf("expected strict HttpOnly chorus_token cookie, got %+v", cookie)
+	}
+
+	req, _ := http.NewRequest("GET", ts.URL+"/", nil)
+	req.AddCookie(cookie)
+	resp, err = client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var page bytes.Buffer
+	_, _ = page.ReadFrom(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(page.String(), ws.token) {
+		t.Fatalf("GET / with cookie failed: status=%d", resp.StatusCode)
+	}
+
+	// Missing API token rejected.
+	resp = apiReq(t, ts, "", "GET", "/api/state", nil)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("GET /api/state without token: got %d, want 401", resp.StatusCode)
+	}
+
+	// Cross-origin header rejected.
+	req, _ = http.NewRequest("GET", ts.URL+"/api/state", nil)
+	req.Header.Set("X-Chorus-Token", ws.token)
+	req.Header.Set("Origin", "https://evil.example")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("cross-origin request: got %d, want 403", resp.StatusCode)
+	}
+
+	// Bad Host header rejected (DNS rebinding guard).
+	rec := httptest.NewRecorder()
+	hostReq := httptest.NewRequest("GET", "http://evil.example/api/state", nil)
+	hostReq.Host = "evil.example:8080"
+	hostReq.Header.Set("X-Chorus-Token", ws.token)
+	ws.handler().ServeHTTP(rec, hostReq)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("evil Host header: got %d, want 403", rec.Code)
+	}
+
+	// Remapped SSH local port (e.g. ssh -L 9000:127.0.0.1:8787) works when Origin matches Host,
+	// while a different localhost port Origin is still blocked.
+	rec = httptest.NewRecorder()
+	fwdReq := httptest.NewRequest("GET", "http://localhost:9000/api/state", nil)
+	fwdReq.Host = "localhost:9000"
+	fwdReq.Header.Set("Origin", "http://localhost:9000")
+	fwdReq.Header.Set("X-Chorus-Token", ws.token)
+	ws.handler().ServeHTTP(rec, fwdReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("forwarded loopback port: got %d, want 200", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	otherPortReq := httptest.NewRequest("GET", "http://localhost:9000/api/state", nil)
+	otherPortReq.Host = "localhost:9000"
+	otherPortReq.Header.Set("Origin", "http://localhost:3000")
+	otherPortReq.Header.Set("X-Chorus-Token", ws.token)
+	ws.handler().ServeHTTP(rec, otherPortReq)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("different localhost port Origin: got %d, want 403", rec.Code)
+	}
+
+	// Path traversal run ID rejected.
+	resp = apiReq(t, ts, ws.token, "GET", "/api/runs/..%2Fetc", nil)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("traversal run ID: got %d, want 400", resp.StatusCode)
+	}
+}
+
+func TestWebAskDiscussAndConfig(t *testing.T) {
+	helpers(t)
+	ws, ts, _ := newTestWebServer(t)
+
+	// Reject empty config.
+	resp := apiReq(t, ts, ws.token, "POST", "/api/config", map[string]any{"enabled": []string{}, "host": "agy"})
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("empty config: got %d, want 400", resp.StatusCode)
+	}
+
+	// Enable claude and agy, host agy.
+	resp = apiReq(t, ts, ws.token, "POST", "/api/config", map[string]any{"enabled": []string{"claude", "agy"}, "host": "agy"})
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("save config: got %d, want 200", resp.StatusCode)
+	}
+
+	// Health check returns all three assistants.
+	resp = apiReq(t, ts, ws.token, "GET", "/api/health", nil)
+	var healthOut struct {
+		Health []Health `json:"health"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&healthOut)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || len(healthOut.Health) != 3 {
+		t.Fatalf("unexpected health response: %d %+v", resp.StatusCode, healthOut)
+	}
+
+	// Ask question.
+	resp = apiReq(t, ts, ws.token, "POST", "/api/ask", map[string]any{
+		"question": "How should I learn Go?",
+		"mode":     "general",
+		"host":     "agy",
+	})
+	var askOut struct {
+		ID string `json:"id"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&askOut)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusAccepted || askOut.ID == "" {
+		t.Fatalf("ask failed: %d %+v", resp.StatusCode, askOut)
+	}
+
+	detail := waitJobDone(t, ts, ws.token, askOut.ID)
+	answers, _ := detail["answers"].(map[string]any)
+	if !strings.Contains(answers["claude"].(string), "Answer from claude") ||
+		!strings.Contains(answers["agy"].(string), "Answer from agy") {
+		t.Fatalf("missing expected answers: %+v", answers)
+	}
+	if _, hasCodex := answers["codex"]; hasCodex {
+		t.Fatalf("disabled assistant codex should not be in answers: %+v", answers)
+	}
+
+	// Reject discussing with a non-participant host.
+	resp = apiReq(t, ts, ws.token, "POST", "/api/runs/"+askOut.ID+"/discuss", map[string]any{
+		"host":       "codex",
+		"synthesize": true,
+	})
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("ineligible host should fail: got %d", resp.StatusCode)
+	}
+
+	// Synthesize answers with agy.
+	resp = apiReq(t, ts, ws.token, "POST", "/api/runs/"+askOut.ID+"/discuss", map[string]any{
+		"host":       "agy",
+		"synthesize": true,
+	})
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("synthesize failed: got %d", resp.StatusCode)
+	}
+	detail = waitJobDone(t, ts, ws.token, askOut.ID)
+	turns, _ := detail["discussion"].([]any)
+	if len(turns) != 1 {
+		t.Fatalf("expected 1 synthesis turn, got %d", len(turns))
+	}
+
+	// Ask follow-up question.
+	resp = apiReq(t, ts, ws.token, "POST", "/api/runs/"+askOut.ID+"/discuss", map[string]any{
+		"host":   "claude",
+		"prompt": "Which point is most important?",
+	})
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("follow-up failed: got %d", resp.StatusCode)
+	}
+	detail = waitJobDone(t, ts, ws.token, askOut.ID)
+	turns, _ = detail["discussion"].([]any)
+	if len(turns) != 3 {
+		t.Fatalf("expected 3 turns (synthesis + user + host), got %d", len(turns))
+	}
+}
+
+func TestWebRetryOnlyEligibleFailedAndBlocksCorruptHistory(t *testing.T) {
+	capture := helpers(t)
+	ws, ts, base := newTestWebServer(t)
+
+	// Fail codex on initial ask.
+	t.Setenv("CHORUS_TEST_FAIL", "codex")
+	resp := apiReq(t, ts, ws.token, "POST", "/api/ask", map[string]any{
+		"question": "Retry check",
+		"mode":     "general",
+		"host":     "agy",
+	})
+	var askOut struct {
+		ID string `json:"id"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&askOut)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("ask failed: %d", resp.StatusCode)
+	}
+	waitJobDone(t, ts, ws.token, askOut.ID)
+
+	// Clear failure and retry: only codex should be retried.
+	t.Setenv("CHORUS_TEST_FAIL", "")
+	_ = os.Remove(filepath.Join(capture, "claude.invoked"))
+	_ = os.Remove(filepath.Join(capture, "agy.invoked"))
+	_ = os.Remove(filepath.Join(capture, "codex.invoked"))
+
+	resp = apiReq(t, ts, ws.token, "POST", "/api/runs/"+askOut.ID+"/retry", nil)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("retry failed: %d", resp.StatusCode)
+	}
+	detail := waitJobDone(t, ts, ws.token, askOut.ID)
+	answers, _ := detail["answers"].(map[string]any)
+	if !strings.Contains(answers["codex"].(string), "Answer from codex") {
+		t.Fatalf("codex retry did not succeed: %+v", answers)
+	}
+	if _, err := os.Stat(filepath.Join(capture, "claude.invoked")); err == nil {
+		t.Fatal("claude should not have been re-queried on retry")
+	}
+	if _, err := os.Stat(filepath.Join(capture, "agy.invoked")); err == nil {
+		t.Fatal("agy should not have been re-queried on retry")
+	}
+
+	// Corrupt history must never dispatch on retry or discuss.
+	corruptID := "20261214T000000.000000000Z-corrupt"
+	corruptDir := filepath.Join(base, corruptID)
+	if err := os.MkdirAll(corruptDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	_ = write(filepath.Join(corruptDir, "query.txt"), "damaged question")
+	_ = write(filepath.Join(corruptDir, "run.json"), "{corrupt")
+	for _, n := range names {
+		_ = os.Remove(filepath.Join(capture, n+".invoked"))
+	}
+
+	resp = apiReq(t, ts, ws.token, "POST", "/api/runs/"+corruptID+"/retry", nil)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("corrupt retry: got %d, want 400", resp.StatusCode)
+	}
+	resp = apiReq(t, ts, ws.token, "POST", "/api/runs/"+corruptID+"/discuss", map[string]any{"synthesize": true})
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("corrupt discuss: got %d, want 400", resp.StatusCode)
+	}
+	for _, n := range names {
+		if _, err := os.Stat(filepath.Join(capture, n+".invoked")); err == nil {
+			t.Fatalf("%s was dispatched for corrupt history", n)
+		}
+	}
+}
+
+func TestWebCancelRunningJob(t *testing.T) {
+	helpers(t)
+	ws, ts, _ := newTestWebServer(t)
+
+	t.Setenv("CHORUS_TEST_SLEEP", "claude")
+	resp := apiReq(t, ts, ws.token, "POST", "/api/config", map[string]any{"enabled": []string{"claude"}, "host": "claude"})
+	resp.Body.Close()
+
+	resp = apiReq(t, ts, ws.token, "POST", "/api/ask", map[string]any{
+		"question": "Cancel me",
+		"mode":     "general",
+		"host":     "claude",
+	})
+	var askOut struct {
+		ID string `json:"id"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&askOut)
+	resp.Body.Close()
+
+	time.Sleep(150 * time.Millisecond)
+	resp = apiReq(t, ts, ws.token, "POST", "/api/runs/"+askOut.ID+"/cancel", nil)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("cancel failed: %d", resp.StatusCode)
+	}
+	detail := waitJobDone(t, ts, ws.token, askOut.ID)
+	run, _ := detail["run"].(map[string]any)
+	results, _ := run["results"].(map[string]any)
+	claudeRes, _ := results["claude"].(map[string]any)
+	if claudeRes["state"] != "Cancelled" {
+		t.Fatalf("expected Cancelled state, got %+v", claudeRes)
+	}
+}

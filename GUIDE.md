@@ -137,6 +137,27 @@ stop a background run. The interactive host inherits the normal terminal.
 If the chosen host failed or is not signed in, Chorus offers another signed-in
 host. It never silently changes your preferred host for future discussions.
 
+## Local browser UI
+
+```text
+chorus ui
+chorus ui --port 8787
+chorus ui --port 8787 --no-open
+```
+
+`chorus ui` starts a loopback-only local HTTP server (`127.0.0.1`) protected by
+a random per-session token and opens Chorus in your web browser. It lets you
+compose questions in General or Project mode, watch answers arrive side by side
+or in tabs with rendered Markdown, retry missing answers, browse saved history,
+toggle assistants and host settings, and synthesize or ask follow-up questions
+directly in the browser (saved in each run's `discussion.json`).
+
+If you run Chorus on a remote Linux machine over SSH, start it with a fixed
+port and `--no-open`, forward that port from your local computer (for example
+`ssh -L 8787:127.0.0.1:8787 host`), and open the printed URL in your local
+browser. You can still reopen any saved run in the terminal with
+`chorus resume RUN_ID`.
+
 ## Saved questions and recovery
 
 ```text

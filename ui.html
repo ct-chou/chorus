@@ -1,0 +1,1125 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="chorus-token" content="{{CHORUS_TOKEN}}">
+<title>Chorus</title>
+<style>
+  :root {
+    --bg: #f6f7f9;
+    --surface: #ffffff;
+    --surface-2: #f0f2f6;
+    --border: #e2e6ee;
+    --border-strong: #cdd4e0;
+    --text: #141821;
+    --text-muted: #5a6475;
+    --text-faint: #8490a3;
+    --accent: #2563eb;
+    --accent-hover: #1d4ed8;
+    --accent-soft: rgba(37, 99, 235, 0.10);
+    --danger: #dc2626;
+    --danger-soft: rgba(220, 38, 38, 0.10);
+    --ok: #15803d;
+    --ok-soft: rgba(21, 128, 61, 0.11);
+    --warn: #b45309;
+    --warn-soft: rgba(180, 83, 9, 0.12);
+    --claude: #d97706;
+    --codex: #059669;
+    --agy: #4f46e5;
+    --code-bg: #f3f5f8;
+    --shadow: 0 1px 2px rgba(15, 23, 42, 0.05), 0 4px 14px rgba(15, 23, 42, 0.04);
+    --radius: 12px;
+    --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, Helvetica, Arial, sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, "Cascadia Code", "JetBrains Mono", Menlo, Consolas, monospace;
+  }
+  [data-theme="dark"] {
+    --bg: #0e1116;
+    --surface: #161b22;
+    --surface-2: #1e2530;
+    --border: #293241;
+    --border-strong: #394457;
+    --text: #e6edf5;
+    --text-muted: #9aa6b8;
+    --text-faint: #6f7c91;
+    --accent: #60a5fa;
+    --accent-hover: #3b82f6;
+    --accent-soft: rgba(96, 165, 250, 0.14);
+    --danger: #f87171;
+    --danger-soft: rgba(248, 113, 113, 0.14);
+    --ok: #4ade80;
+    --ok-soft: rgba(74, 222, 128, 0.13);
+    --warn: #fbbf24;
+    --warn-soft: rgba(251, 191, 36, 0.14);
+    --claude: #f59e0b;
+    --codex: #34d399;
+    --agy: #818cf8;
+    --code-bg: #0b0e13;
+    --shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; padding: 0; background: var(--bg); color: var(--text); font-family: var(--font-sans); font-size: 14.5px; line-height: 1.55; -webkit-font-smoothing: antialiased; }
+  button, input, textarea, select { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+
+  .app { display: grid; grid-template-columns: 292px 1fr; height: 100vh; overflow: hidden; }
+  .sidebar { background: var(--surface); border-right: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; }
+  .sidebar-top { padding: 14px 14px 10px; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 10px; }
+  .brand-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .brand { display: flex; align-items: center; gap: 9px; font-weight: 700; font-size: 16px; letter-spacing: -0.02em; }
+  .brand-dot { width: 24px; height: 24px; border-radius: 7px; background: linear-gradient(135deg, var(--agy), var(--codex)); display: inline-flex; align-items: center; justify-content: center; color: #fff; font-size: 13px; font-weight: 800; }
+  .icon-btn { background: transparent; border: 1px solid var(--border); border-radius: 8px; padding: 5px 8px; color: var(--text-muted); font-size: 13px; display: inline-flex; align-items: center; gap: 5px; transition: background 0.12s, color 0.12s, border-color 0.12s; }
+  .icon-btn:hover { background: var(--surface-2); color: var(--text); border-color: var(--border-strong); }
+  .primary-btn { background: var(--accent); color: #fff; border: none; border-radius: 9px; padding: 9px 14px; font-weight: 600; font-size: 13.5px; display: inline-flex; align-items: center; justify-content: center; gap: 7px; transition: background 0.12s, opacity 0.12s; }
+  .primary-btn:hover:not(:disabled) { background: var(--accent-hover); }
+  .primary-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+  .secondary-btn { background: var(--surface); color: var(--text); border: 1px solid var(--border-strong); border-radius: 9px; padding: 7px 12px; font-weight: 500; font-size: 13px; display: inline-flex; align-items: center; gap: 6px; }
+  .secondary-btn:hover:not(:disabled) { background: var(--surface-2); }
+  .secondary-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+  .danger-btn { background: var(--danger-soft); color: var(--danger); border: 1px solid transparent; border-radius: 9px; padding: 7px 12px; font-weight: 600; font-size: 13px; }
+  .danger-btn:hover { border-color: var(--danger); }
+
+  .search-input { width: 100%; background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 7px 10px; font-size: 13px; outline: none; }
+  .search-input:focus { border-color: var(--accent); background: var(--surface); }
+
+  .history-list { flex: 1; overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 4px; }
+  .history-empty { color: var(--text-faint); font-size: 13px; text-align: center; padding: 28px 12px; }
+  .history-item { text-align: left; background: transparent; border: 1px solid transparent; border-radius: 9px; padding: 9px 10px; width: 100%; display: flex; flex-direction: column; gap: 5px; transition: background 0.1s, border-color 0.1s; }
+  .history-item:hover { background: var(--surface-2); }
+  .history-item.active { background: var(--accent-soft); border-color: var(--accent); }
+  .history-q { font-size: 13px; font-weight: 500; color: var(--text); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; word-break: break-word; }
+  .history-meta { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 11.5px; color: var(--text-faint); }
+  .dots { display: inline-flex; align-items: center; gap: 4px; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; background: var(--border-strong); }
+  .dot.ok { background: var(--ok); }
+  .dot.err { background: var(--danger); }
+  .dot.warn { background: var(--warn); }
+  .dot.pulse { background: var(--accent); animation: pulse 1.2s infinite; }
+
+  .sidebar-footer { padding: 10px 12px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 7px; background: var(--surface); }
+  .health-strip { display: flex; gap: 6px; flex-wrap: wrap; }
+  .health-pill { font-size: 11.5px; padding: 3px 8px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface-2); display: inline-flex; align-items: center; gap: 5px; color: var(--text-muted); }
+  .health-pill.disabled { opacity: 0.45; }
+
+  .main { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
+  .mobile-bar { display: none; padding: 10px 14px; border-bottom: 1px solid var(--border); background: var(--surface); align-items: center; justify-content: space-between; }
+  .main-scroll { flex: 1; overflow-y: auto; padding: 26px 28px 40px; }
+  .banner { border-radius: 10px; padding: 11px 14px; margin-bottom: 16px; font-size: 13.5px; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .banner.error { background: var(--danger-soft); color: var(--danger); border: 1px solid rgba(220,38,38,0.25); }
+  .banner.info { background: var(--accent-soft); color: var(--text); border: 1px solid rgba(37,99,235,0.25); }
+
+  /* Composer view */
+  .composer-wrap { max-width: 780px; margin: 4vh auto 0; display: flex; flex-direction: column; gap: 18px; }
+  .composer-hero h1 { margin: 0 0 6px; font-size: 26px; letter-spacing: -0.025em; }
+  .composer-hero p { margin: 0; color: var(--text-muted); font-size: 14.5px; }
+  .composer-card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; box-shadow: var(--shadow); padding: 16px; display: flex; flex-direction: column; gap: 14px; }
+  .question-input { width: 100%; min-height: 118px; max-height: 360px; resize: vertical; border: none; outline: none; background: transparent; font-size: 15px; line-height: 1.55; }
+  .composer-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding-top: 12px; border-top: 1px solid var(--border); }
+  .control-group { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .segmented { display: inline-flex; background: var(--surface-2); border: 1px solid var(--border); border-radius: 9px; padding: 2px; }
+  .segmented button { border: none; background: transparent; padding: 5px 11px; border-radius: 7px; font-size: 12.5px; font-weight: 500; color: var(--text-muted); }
+  .segmented button.active { background: var(--surface); color: var(--text); box-shadow: 0 1px 2px rgba(0,0,0,0.08); }
+  select.select { background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; font-size: 12.5px; outline: none; }
+  .checkbox-label { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--text-muted); cursor: pointer; user-select: none; }
+  .agent-chips { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; font-size: 12.5px; color: var(--text-muted); }
+  .chip { padding: 3px 9px; border-radius: 999px; font-weight: 600; font-size: 12px; border: 1px solid var(--border); background: var(--surface-2); display: inline-flex; align-items: center; gap: 5px; }
+  .chip-dot { width: 7px; height: 7px; border-radius: 50%; }
+  .chip-claude .chip-dot { background: var(--claude); }
+  .chip-codex .chip-dot { background: var(--codex); }
+  .chip-agy .chip-dot { background: var(--agy); }
+  .starter-grid { display: flex; flex-wrap: wrap; gap: 8px; }
+  .starter-btn { background: var(--surface); border: 1px solid var(--border); border-radius: 999px; padding: 6px 12px; font-size: 12.5px; color: var(--text-muted); transition: border-color 0.12s, color 0.12s; }
+  .starter-btn:hover { border-color: var(--accent); color: var(--text); }
+
+  /* Run view */
+  .run-wrap { max-width: 1380px; margin: 0 auto; display: flex; flex-direction: column; gap: 20px; }
+  .run-header { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 18px 20px; box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 10px; }
+  .run-question { margin: 0; font-size: 18px; font-weight: 650; line-height: 1.4; white-space: pre-wrap; word-break: break-word; }
+  .run-meta-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+  .meta-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12.5px; color: var(--text-muted); }
+  .tag { background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px; padding: 2px 8px; font-size: 12px; }
+  .tag.mono { font-family: var(--font-mono); font-size: 11.5px; }
+
+  .progress-bar { background: var(--surface); border: 1px solid var(--accent); border-radius: var(--radius); padding: 12px 16px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+  .progress-items { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  .progress-pill { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; padding: 4px 10px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--border); }
+
+  .section-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+  .section-title { font-size: 13px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-muted); }
+
+  .answers-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 14px; align-items: start; }
+  .answers-grid.tabbed { grid-template-columns: 1fr; }
+  .tab-strip { display: flex; gap: 6px; flex-wrap: wrap; }
+  .tab-btn { background: var(--surface); border: 1px solid var(--border); border-radius: 9px; padding: 7px 13px; font-size: 13px; font-weight: 600; color: var(--text-muted); display: inline-flex; align-items: center; gap: 7px; }
+  .tab-btn.active { border-color: var(--accent); color: var(--text); background: var(--accent-soft); }
+
+  .answer-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); overflow: hidden; display: flex; flex-direction: column; min-width: 0; }
+  .answer-card-head { padding: 11px 14px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 8px; border-top: 3px solid var(--border-strong); }
+  .answer-card.agent-claude .answer-card-head { border-top-color: var(--claude); }
+  .answer-card.agent-codex .answer-card-head { border-top-color: var(--codex); }
+  .answer-card.agent-agy .answer-card-head { border-top-color: var(--agy); }
+  .agent-name { font-weight: 700; font-size: 14px; display: inline-flex; align-items: center; gap: 7px; }
+  .state-badge { font-size: 11.5px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: var(--surface-2); color: var(--text-muted); }
+  .state-badge.ok { background: var(--ok-soft); color: var(--ok); }
+  .state-badge.err { background: var(--danger-soft); color: var(--danger); }
+  .state-badge.warn { background: var(--warn-soft); color: var(--warn); }
+  .state-badge.live { background: var(--accent-soft); color: var(--accent); }
+  .answer-body { padding: 15px 16px; max-height: 620px; overflow-y: auto; }
+  .answer-body.expanded { max-height: none; }
+  .diag-box { border-top: 1px solid var(--border); background: var(--code-bg); padding: 10px 14px; font-family: var(--font-mono); font-size: 12px; white-space: pre-wrap; word-break: break-word; color: var(--text-muted); max-height: 220px; overflow-y: auto; }
+  .placeholder-msg { color: var(--text-muted); font-size: 13.5px; padding: 8px 0; }
+  .placeholder-msg code { background: var(--code-bg); padding: 2px 6px; border-radius: 5px; font-family: var(--font-mono); font-size: 12.5px; }
+
+  /* Discussion section */
+  .discussion-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); overflow: hidden; display: flex; flex-direction: column; }
+  .discussion-head { padding: 13px 16px; border-bottom: 1px solid var(--border); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; background: var(--surface-2); }
+  .discussion-turns { padding: 16px; display: flex; flex-direction: column; gap: 14px; }
+  .turn { border-radius: 11px; padding: 13px 16px; border: 1px solid var(--border); }
+  .turn.user { background: var(--accent-soft); border-color: transparent; align-self: flex-end; max-width: 82%; }
+  .turn.assistant { background: var(--bg); }
+  .turn-meta { font-size: 12px; font-weight: 600; color: var(--text-muted); margin-bottom: 6px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .discuss-composer { padding: 12px 16px; border-top: 1px solid var(--border); display: flex; gap: 10px; align-items: flex-end; background: var(--surface); }
+  .discuss-input { flex: 1; min-height: 42px; max-height: 160px; resize: vertical; background: var(--surface-2); border: 1px solid var(--border); border-radius: 9px; padding: 9px 12px; outline: none; font-size: 14px; }
+  .discuss-input:focus { border-color: var(--accent); background: var(--surface); }
+
+  /* Markdown styling */
+  .md > :first-child { margin-top: 0; }
+  .md > :last-child { margin-bottom: 0; }
+  .md h1, .md h2, .md h3, .md h4 { margin: 1.1em 0 0.45em; line-height: 1.3; letter-spacing: -0.015em; }
+  .md h1 { font-size: 1.32em; }
+  .md h2 { font-size: 1.18em; }
+  .md h3 { font-size: 1.05em; }
+  .md p { margin: 0.55em 0; }
+  .md ul, .md ol { margin: 0.55em 0; padding-left: 1.45em; }
+  .md li { margin: 0.25em 0; }
+  .md blockquote { margin: 0.7em 0; padding: 0.35em 0.9em; border-left: 3px solid var(--border-strong); color: var(--text-muted); background: var(--surface-2); border-radius: 0 7px 7px 0; }
+  .md code { font-family: var(--font-mono); font-size: 0.88em; background: var(--code-bg); padding: 0.14em 0.4em; border-radius: 5px; }
+  .md pre { position: relative; background: var(--code-bg); border: 1px solid var(--border); border-radius: 9px; padding: 12px 14px; overflow-x: auto; margin: 0.75em 0; }
+  .md pre code { background: transparent; padding: 0; font-size: 12.8px; line-height: 1.5; }
+  .md .code-copy { position: absolute; top: 7px; right: 7px; font-size: 11px; padding: 2px 7px; border-radius: 6px; background: var(--surface); border: 1px solid var(--border); color: var(--text-muted); opacity: 0.8; }
+  .md .code-copy:hover { opacity: 1; color: var(--text); }
+  .md table { border-collapse: collapse; width: 100%; margin: 0.75em 0; font-size: 13.5px; display: block; overflow-x: auto; }
+  .md th, .md td { border: 1px solid var(--border); padding: 6px 10px; text-align: left; }
+  .md th { background: var(--surface-2); font-weight: 600; }
+  .md hr { border: none; border-top: 1px solid var(--border); margin: 1em 0; }
+
+  /* Modal */
+  .modal-backdrop { position: fixed; inset: 0; background: rgba(15, 23, 42, 0.52); display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 50; }
+  .modal { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; box-shadow: 0 18px 48px rgba(0,0,0,0.3); width: 100%; max-width: 500px; overflow: hidden; }
+  .modal-head { padding: 15px 18px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; font-weight: 700; font-size: 15.5px; }
+  .modal-body { padding: 16px 18px; display: flex; flex-direction: column; gap: 14px; }
+  .modal-foot { padding: 12px 18px; border-top: 1px solid var(--border); display: flex; justify-content: flex-end; gap: 8px; }
+  .agent-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-2); }
+  .agent-row-left { display: flex; align-items: center; gap: 10px; }
+  .hint-text { font-size: 12px; color: var(--text-muted); }
+
+  .toast { position: fixed; bottom: 18px; right: 18px; background: var(--text); color: var(--surface); padding: 9px 14px; border-radius: 9px; font-size: 13px; font-weight: 500; box-shadow: var(--shadow); z-index: 60; }
+  .hidden { display: none !important; }
+
+  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+  @media (max-width: 860px) {
+    .app { grid-template-columns: 1fr; }
+    .sidebar { position: fixed; inset: 0 auto 0 0; width: 290px; z-index: 40; transform: translateX(-100%); transition: transform 0.18s ease; box-shadow: 0 12px 32px rgba(0,0,0,0.3); }
+    .sidebar.open { transform: translateX(0); }
+    .mobile-bar { display: flex; }
+    .main-scroll { padding: 16px 14px 32px; }
+    .answers-grid { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar" id="sidebar">
+    <div class="sidebar-top">
+      <div class="brand-row">
+        <div class="brand"><span class="brand-dot">C</span><span>Chorus</span></div>
+        <div style="display:flex;gap:6px">
+          <button class="icon-btn" id="themeBtn" title="Toggle light/dark theme">Theme</button>
+          <button class="icon-btn" id="settingsBtn" title="Assistants & settings">Settings</button>
+        </div>
+      </div>
+      <button class="primary-btn" id="newBtn">+ New question</button>
+      <input class="search-input" id="searchInput" type="search" placeholder="Filter saved questions…">
+    </div>
+    <div class="history-list" id="historyList"></div>
+    <div class="sidebar-footer">
+      <div class="health-strip" id="healthStrip"></div>
+      <div class="hint-text" id="versionLabel"></div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <div class="mobile-bar">
+      <button class="icon-btn" id="menuBtn">☰ History</button>
+      <strong>Chorus</strong>
+      <button class="icon-btn" id="mobileNewBtn">+ New</button>
+    </div>
+    <div class="main-scroll" id="mainScroll">
+      <div id="globalError" class="banner error hidden"></div>
+      <div id="mainContent"></div>
+    </div>
+  </main>
+</div>
+
+<div class="modal-backdrop hidden" id="settingsModal">
+  <div class="modal" role="dialog" aria-modal="true" aria-label="Chorus Settings">
+    <div class="modal-head">
+      <span>Assistants &amp; Settings</span>
+      <button class="icon-btn" id="closeSettingsBtn">✕</button>
+    </div>
+    <div class="modal-body" id="settingsBody"></div>
+    <div class="modal-foot">
+      <button class="secondary-btn" id="refreshHealthBtn">Check sign-in</button>
+      <button class="primary-btn" id="saveSettingsBtn">Save settings</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast hidden" id="toast"></div>
+
+<script>
+(() => {
+  const token = document.querySelector('meta[name="chorus-token"]')?.content || '';
+  const state = {
+    meta: null,
+    health: null,
+    healthLoading: false,
+    selectedRunId: null,
+    runDetail: null,
+    pollTimer: null,
+    viewMode: localStorage.getItem('chorus_view_mode') || 'columns',
+    activeTab: null,
+    expanded: false,
+    autoSynthesize: localStorage.getItem('chorus_auto_synth') !== 'false',
+    pendingAutoSynthId: null,
+    composeMode: 'general',
+    composeHost: '',
+    composeDraft: '',
+    search: '',
+    showDiag: {},
+    discussHost: '',
+  };
+
+  // Theme setup
+  function applyTheme(t) {
+    document.documentElement.dataset.theme = t;
+    const btn = document.getElementById('themeBtn');
+    if (btn) btn.textContent = t === 'dark' ? '☀' : '☾';
+  }
+  const savedTheme = localStorage.getItem('chorus_theme') || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+  applyTheme(savedTheme);
+  document.getElementById('themeBtn').onclick = () => {
+    const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+    localStorage.setItem('chorus_theme', next);
+    applyTheme(next);
+  };
+
+  function showToast(msg) {
+    const el = document.getElementById('toast');
+    el.textContent = msg;
+    el.classList.remove('hidden');
+    clearTimeout(el._t);
+    el._t = setTimeout(() => el.classList.add('hidden'), 2400);
+  }
+
+  function showError(msg) {
+    const el = document.getElementById('globalError');
+    if (!msg) {
+      el.classList.add('hidden');
+      el.textContent = '';
+      return;
+    }
+    el.textContent = msg;
+    el.classList.remove('hidden');
+  }
+
+  async function api(path, opts = {}) {
+    const headers = Object.assign({ 'X-Chorus-Token': token }, opts.headers || {});
+    if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
+    const res = await fetch(path, {
+      method: opts.method || 'GET',
+      headers,
+      body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || `Request failed (${res.status})`);
+    }
+    return data;
+  }
+
+  function esc(s) {
+    return String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+  }
+
+  function formatInline(raw) {
+    let s = esc(raw);
+    const codeTokens = [];
+    s = s.replace(/`([^`\n]+)`/g, (_, code) => {
+      const idx = codeTokens.length;
+      codeTokens.push(`<code>${code}</code>`);
+      return `\u0000C${idx}\u0000`;
+    });
+    s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+|mailto:[^\s)]+)\)/g,
+      (_, label, href) => `<a href="${href}" target="_blank" rel="noopener noreferrer">${label}</a>`);
+    s = s.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+    s = s.replace(/__([^_\n]+)__/g, '<strong>$1</strong>');
+    s = s.replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>');
+    s = s.replace(/~~([^~\n]+)~~/g, '<del>$1</del>');
+    s = s.replace(/\u0000C(\d+)\u0000/g, (_, idx) => codeTokens[Number(idx)]);
+    return s;
+  }
+
+  function renderMarkdown(md) {
+    const text = String(md || '').replace(/\r\n?/g, '\n');
+    if (!text.trim()) return '';
+    const lines = text.split('\n');
+    const out = [];
+    let i = 0;
+
+    function isTableSep(line) {
+      return /^\s*\|?(\s*:?-+:?\s*\|)+\s*:?-+:?\s*\|?\s*$/.test(line);
+    }
+    function splitRow(line) {
+      let s = line.trim();
+      if (s.startsWith('|')) s = s.slice(1);
+      if (s.endsWith('|')) s = s.slice(0, -1);
+      return s.split('|').map(c => formatInline(c.trim()));
+    }
+
+    while (i < lines.length) {
+      const line = lines[i];
+      if (!line.trim()) { i++; continue; }
+
+      // Fenced code block
+      const fence = line.match(/^```([\w.+-]*)\s*$/);
+      if (fence) {
+        const lang = fence[1] || '';
+        const buf = [];
+        i++;
+        while (i < lines.length && !/^```\s*$/.test(lines[i])) {
+          buf.push(lines[i]);
+          i++;
+        }
+        if (i < lines.length) i++;
+        const rawCode = buf.join('\n');
+        out.push(`<pre data-lang="${esc(lang)}"><button class="code-copy" type="button" data-copy="${esc(rawCode)}">Copy</button><code>${esc(rawCode)}</code></pre>`);
+        continue;
+      }
+
+      // Heading
+      const heading = line.match(/^(#{1,4})\s+(.+)$/);
+      if (heading) {
+        const lvl = heading[1].length;
+        out.push(`<h${lvl}>${formatInline(heading[2].trim())}</h${lvl}>`);
+        i++;
+        continue;
+      }
+
+      // Horizontal rule
+      if (/^\s*([-*_])\1{2,}\s*$/.test(line)) {
+        out.push('<hr>');
+        i++;
+        continue;
+      }
+
+      // Blockquote
+      if (/^\s*>\s?/.test(line)) {
+        const qLines = [];
+        while (i < lines.length && /^\s*>\s?/.test(lines[i])) {
+          qLines.push(lines[i].replace(/^\s*>\s?/, ''));
+          i++;
+        }
+        out.push(`<blockquote>${renderMarkdown(qLines.join('\n'))}</blockquote>`);
+        continue;
+      }
+
+      // GFM Table
+      if (line.includes('|') && i + 1 < lines.length && isTableSep(lines[i + 1])) {
+        const headers = splitRow(line);
+        i += 2;
+        const rows = [];
+        while (i < lines.length && lines[i].trim() && lines[i].includes('|')) {
+          rows.push(splitRow(lines[i]));
+          i++;
+        }
+        let html = '<table><thead><tr>' + headers.map(h => `<th>${h}</th>`).join('') + '</tr></thead><tbody>';
+        for (const r of rows) {
+          html += '<tr>' + headers.map((_, idx) => `<td>${r[idx] || ''}</td>`).join('') + '</tr>';
+        }
+        html += '</tbody></table>';
+        out.push(html);
+        continue;
+      }
+
+      // Lists
+      const ul = line.match(/^\s*[-*+]\s+(.+)$/);
+      const ol = line.match(/^\s*\d+\.\s+(.+)$/);
+      if (ul || ol) {
+        const tag = ul ? 'ul' : 'ol';
+        const pat = ul ? /^\s*[-*+]\s+(.+)$/ : /^\s*\d+\.\s+(.+)$/;
+        const items = [];
+        while (i < lines.length) {
+          const m = lines[i].match(pat);
+          if (!m) break;
+          items.push(`<li>${formatInline(m[1])}</li>`);
+          i++;
+        }
+        out.push(`<${tag}>${items.join('')}</${tag}>`);
+        continue;
+      }
+
+      // Paragraph
+      const pLines = [];
+      while (
+        i < lines.length &&
+        lines[i].trim() &&
+        !/^```/.test(lines[i]) &&
+        !/^#{1,4}\s+/.test(lines[i]) &&
+        !/^\s*>\s?/.test(lines[i]) &&
+        !/^\s*[-*+]\s+/.test(lines[i]) &&
+        !/^\s*\d+\.\s+/.test(lines[i]) &&
+        !/^\s*([-*_])\1{2,}\s*$/.test(lines[i]) &&
+        !(lines[i].includes('|') && i + 1 < lines.length && isTableSep(lines[i + 1]))
+      ) {
+        pLines.push(formatInline(lines[i]));
+        i++;
+      }
+      out.push(`<p>${pLines.join('<br>')}</p>`);
+    }
+    return out.join('\n');
+  }
+
+  function formatDate(iso) {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return '';
+    return d.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  }
+
+  function stateClass(s) {
+    if (!s) return '';
+    if (s === 'Ready') return 'ok';
+    if (s.includes('Sign-in') || s.includes('Time limit')) return 'warn';
+    if (s.includes('Starting') || s.includes('arriving') || s.includes('submitted')) return 'live';
+    return 'err';
+  }
+
+  function dotClassForResult(res, isActive) {
+    if (isActive) return 'pulse';
+    if (!res) return '';
+    if (res.state === 'Ready') return 'ok';
+    if (res.state === 'Sign-in needed' || res.state === 'Time limit reached') return 'warn';
+    return 'err';
+  }
+
+  function renderHealthStrip() {
+    const el = document.getElementById('healthStrip');
+    const cfg = state.meta?.config || { enabled: [] };
+    const enabled = new Set(cfg.enabled || []);
+    const map = {};
+    for (const h of state.health || []) map[h.Name] = h.State;
+    const all = state.meta?.allAgents || ['claude', 'codex', 'agy'];
+    el.innerHTML = all.map(n => {
+      const st = map[n];
+      let cls = '';
+      if (state.healthLoading) cls = 'pulse';
+      else if (st === 'Ready') cls = 'ok';
+      else if (st === 'Sign-in needed') cls = 'warn';
+      else if (st) cls = 'err';
+      const title = st ? `${n}: ${st}` : `${n}: checking…`;
+      return `<span class="health-pill ${enabled.has(n) ? '' : 'disabled'}" title="${esc(title)}"><span class="dot ${cls}"></span>${esc(n)}</span>`;
+    }).join('');
+    if (state.meta?.version) {
+      document.getElementById('versionLabel').textContent = `Chorus ${state.meta.version} · local only`;
+    }
+  }
+
+  function renderHistory() {
+    const el = document.getElementById('historyList');
+    const runs = (state.meta?.runs || []).filter(r => {
+      if (!state.search) return true;
+      const q = state.search.toLowerCase();
+      return (r.question || '').toLowerCase().includes(q) || (r.id || '').toLowerCase().includes(q);
+    });
+    if (runs.length === 0) {
+      el.innerHTML = `<div class="history-empty">${state.search ? 'No matching discussions.' : 'No saved questions yet.'}</div>`;
+      return;
+    }
+    el.innerHTML = runs.map(r => {
+      const active = r.id === state.selectedRunId ? 'active' : '';
+      const dots = (r.assistants || []).map(n => {
+        const res = r.results?.[n];
+        return `<span class="dot ${dotClassForResult(res, r.active && !res)}" title="${esc(n)}: ${esc(res?.state || (r.active ? 'Running' : 'Pending'))}"></span>`;
+      }).join('');
+      const modeLabel = r.mode === 'project' ? ' · project' : '';
+      return `<button class="history-item ${active}" data-run-id="${esc(r.id)}">
+        <div class="history-q">${esc(r.question || '(empty)')}</div>
+        <div class="history-meta">
+          <span>${esc(formatDate(r.created))}${modeLabel}</span>
+          <span class="dots">${dots}</span>
+        </div>
+      </button>`;
+    }).join('');
+    el.querySelectorAll('[data-run-id]').forEach(btn => {
+      btn.onclick = () => {
+        closeMobileSidebar();
+        selectRun(btn.dataset.runId);
+      };
+    });
+  }
+
+  function renderComposer() {
+    const cfg = state.meta?.config || { enabled: [], host: 'agy' };
+    const enabled = cfg.enabled || [];
+    if (!enabled.includes(state.composeHost)) state.composeHost = cfg.host || enabled[0] || 'agy';
+    const cwd = state.meta?.cwd || '';
+    const cfgErr = state.meta?.configError || '';
+
+    const hostOpts = enabled.map(n => `<option value="${esc(n)}" ${n === state.composeHost ? 'selected' : ''}>Host: ${esc(n)}</option>`).join('');
+    const chips = enabled.map(n => `<span class="chip chip-${esc(n)}"><span class="chip-dot"></span>${esc(n)}</span>`).join('');
+    const starters = [
+      'How can I build a reading habit that sticks?',
+      'Compare SQLite vs PostgreSQL for a small team internal app',
+      'What are the biggest blind spots when negotiating a job offer?',
+    ];
+
+    document.getElementById('mainContent').innerHTML = `
+      <div class="composer-wrap">
+        <div class="composer-hero">
+          <h1>Ask your assistants in parallel</h1>
+          <p>Chorus collects independent answers, shows them side by side, and lets your chosen host synthesize and discuss them.</p>
+        </div>
+        ${cfgErr ? `<div class="banner error"><span>${esc(cfgErr)}</span><button class="secondary-btn" id="openCfgBannerBtn">Open Settings</button></div>` : ''}
+        <div class="composer-card">
+          <textarea class="question-input" id="questionInput" placeholder="What would you like to ask? (Ctrl+Enter to send)">${esc(state.composeDraft)}</textarea>
+          <div class="composer-controls">
+            <div class="control-group">
+              <div class="segmented" role="group" aria-label="Question mode">
+                <button type="button" data-mode="general" class="${state.composeMode === 'general' ? 'active' : ''}">General</button>
+                <button type="button" data-mode="project" class="${state.composeMode === 'project' ? 'active' : ''}" title="${esc(cwd)}">Project</button>
+              </div>
+              <select class="select" id="hostSelect" aria-label="Discussion host">${hostOpts}</select>
+              <label class="checkbox-label" title="Automatically synthesize once answers finish">
+                <input type="checkbox" id="autoSynthChk" ${state.autoSynthesize ? 'checked' : ''}> Auto-synthesize
+              </label>
+            </div>
+            <button class="primary-btn" id="askSubmitBtn" ${cfgErr || enabled.length === 0 ? 'disabled' : ''}>Ask Chorus</button>
+          </div>
+          <div class="agent-chips">
+            <span>Asking:</span>
+            ${chips || '<span>None enabled</span>'}
+            <button type="button" class="icon-btn" id="editAgentsInlineBtn" style="padding:2px 8px;font-size:12px">Edit</button>
+            ${state.composeMode === 'project' ? `<span class="tag mono" style="margin-left:auto" title="${esc(cwd)}">${esc(cwd)}</span>` : ''}
+          </div>
+        </div>
+        <div class="starter-grid">
+          ${starters.map(s => `<button type="button" class="starter-btn" data-starter="${esc(s)}">${esc(s)}</button>`).join('')}
+        </div>
+      </div>
+    `;
+
+    const qEl = document.getElementById('questionInput');
+    qEl.focus();
+    qEl.oninput = () => { state.composeDraft = qEl.value; };
+    qEl.onkeydown = (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        e.preventDefault();
+        submitQuestion();
+      }
+    };
+    document.querySelectorAll('[data-mode]').forEach(btn => {
+      btn.onclick = () => { state.composeMode = btn.dataset.mode; renderComposer(); };
+    });
+    document.getElementById('hostSelect').onchange = (e) => { state.composeHost = e.target.value; };
+    document.getElementById('autoSynthChk').onchange = (e) => {
+      state.autoSynthesize = e.target.checked;
+      localStorage.setItem('chorus_auto_synth', String(state.autoSynthesize));
+    };
+    document.getElementById('askSubmitBtn').onclick = submitQuestion;
+    document.getElementById('editAgentsInlineBtn').onclick = openSettings;
+    const cfgBtn = document.getElementById('openCfgBannerBtn');
+    if (cfgBtn) cfgBtn.onclick = openSettings;
+    document.querySelectorAll('[data-starter]').forEach(btn => {
+      btn.onclick = () => {
+        state.composeDraft = btn.dataset.starter;
+        qEl.value = state.composeDraft;
+        qEl.focus();
+      };
+    });
+  }
+
+  async function submitQuestion() {
+    const q = (state.composeDraft || '').trim();
+    if (!q) { showError('Please enter a question first.'); return; }
+    showError('');
+    const btn = document.getElementById('askSubmitBtn');
+    if (btn) { btn.disabled = true; btn.textContent = 'Starting…'; }
+    try {
+      const res = await api('/api/ask', {
+        method: 'POST',
+        body: {
+          question: q,
+          mode: state.composeMode,
+          host: state.composeHost,
+        },
+      });
+      state.composeDraft = '';
+      if (state.autoSynthesize) state.pendingAutoSynthId = res.id;
+      await refreshState();
+      await selectRun(res.id);
+    } catch (err) {
+      showError(err.message);
+      if (btn) { btn.disabled = false; btn.textContent = 'Ask Chorus'; }
+    }
+  }
+
+  function renderRun() {
+    const d = state.runDetail;
+    if (!d) return;
+    const run = d.run;
+    const assistants = run.assistants || [];
+    const eligible = d.eligible || [];
+    const retryable = d.retryable || [];
+    const job = d.job;
+    const isActive = Boolean(job && job.active);
+    const turns = d.discussion || [];
+
+    if (!state.activeTab || !assistants.includes(state.activeTab)) {
+      state.activeTab = assistants[0] || null;
+    }
+    if (!eligible.includes(state.discussHost)) {
+      state.discussHost = eligible.includes(run.host) ? run.host : (eligible[0] || '');
+    }
+
+    // Preserve active discuss textarea input across live polling re-renders
+    const prevDiscussEl = document.getElementById('discussInput');
+    const prevDiscussVal = prevDiscussEl ? prevDiscussEl.value : '';
+    const hadDiscussFocus = prevDiscussEl && document.activeElement === prevDiscussEl;
+
+    let progressHTML = '';
+    if (isActive) {
+      let pills = '';
+      if (job.kind === 'discuss') {
+        pills = `<span class="progress-pill"><span class="dot pulse"></span>${esc(job.discuss_status || 'Working…')}</span>`;
+      } else {
+        pills = Object.values(job.agents || {}).map(a => {
+          const dc = a.status === 'done' ? 'ok' : a.status === 'error' ? 'err' : a.status === 'cancelled' ? 'warn' : 'pulse';
+          return `<span class="progress-pill"><span class="dot ${dc}"></span><strong>${esc(a.agent)}</strong> · ${esc(a.progress || a.status)}</span>`;
+        }).join('');
+      }
+      progressHTML = `<div class="progress-bar">
+        <div class="progress-items">${pills}<span class="hint-text">${job.elapsed_seconds}s elapsed</span></div>
+        <button class="danger-btn" id="cancelJobBtn">Cancel</button>
+      </div>`;
+    } else if (job && job.error) {
+      progressHTML = `<div class="banner error"><span>${esc(job.error)}</span></div>`;
+    }
+
+    const visibleAssistants = state.viewMode === 'tabs' ? assistants.filter(n => n === state.activeTab) : assistants;
+    const tabsHTML = state.viewMode === 'tabs' ? `<div class="tab-strip">${assistants.map(n => {
+      const res = run.results?.[n];
+      const live = job?.active && job.agents?.[n];
+      const dc = live ? (live.status === 'done' ? 'ok' : live.status === 'error' ? 'err' : 'pulse') : dotClassForResult(res, false);
+      return `<button class="tab-btn ${n === state.activeTab ? 'active' : ''}" data-tab="${esc(n)}"><span class="dot ${dc}"></span>${esc(n)}</button>`;
+    }).join('')}</div>` : '';
+
+    const cardsHTML = visibleAssistants.map(n => {
+      const res = run.results?.[n];
+      const live = job?.agents?.[n];
+      const text = d.answers?.[n] || '';
+      const diag = d.diagnostics?.[n] || '';
+      const badgeText = (job?.active && live) ? (live.progress || live.status) : (res?.state || 'Waiting');
+      const badgeCls = (job?.active && live && live.status !== 'done' && live.status !== 'error') ? 'live' : stateClass(res?.state || '');
+
+      let bodyHTML = '';
+      if (text.trim()) {
+        bodyHTML = `<div class="md">${renderMarkdown(text)}</div>`;
+      } else if (job?.active && live && (live.status === 'starting' || live.status === 'streaming')) {
+        bodyHTML = `<div class="placeholder-msg">Waiting for ${esc(n)} to respond…</div>`;
+      } else if (res?.state === 'Sign-in needed') {
+        bodyHTML = `<div class="placeholder-msg">${esc(n)} needs sign-in. Run <code>chorus login ${esc(n)}</code> in your terminal, then click <strong>Retry missing</strong>.</div>`;
+      } else if (res?.state) {
+        bodyHTML = `<div class="placeholder-msg">No answer saved (${esc(res.state)}).</div>`;
+      } else {
+        bodyHTML = `<div class="placeholder-msg">Pending…</div>`;
+      }
+
+      const diagOpen = Boolean(state.showDiag[n]);
+      return `<article class="answer-card agent-${esc(n)}">
+        <div class="answer-card-head">
+          <div class="agent-name">
+            <span>${esc(n)}</span>
+            <span class="state-badge ${badgeCls}">${esc(badgeText)}</span>
+          </div>
+          <div style="display:flex;gap:5px">
+            ${diag.trim() ? `<button class="icon-btn" data-diag="${esc(n)}" style="padding:3px 7px;font-size:11.5px">${diagOpen ? 'Hide log' : 'Log'}</button>` : ''}
+            ${text.trim() ? `<button class="icon-btn" data-copy-ans="${esc(n)}" style="padding:3px 7px;font-size:11.5px">Copy</button>` : ''}
+          </div>
+        </div>
+        <div class="answer-body ${state.expanded ? 'expanded' : ''}">${bodyHTML}</div>
+        ${diag.trim() && diagOpen ? `<div class="diag-box">${esc(diag)}</div>` : ''}
+      </article>`;
+    }).join('');
+
+    const hasAnyAnswer = assistants.some(n => (d.answers?.[n] || '').trim().length > 0);
+    const canDiscuss = eligible.length > 0 && !isActive && hasAnyAnswer;
+    const hostOptions = eligible.map(n => `<option value="${esc(n)}" ${n === state.discussHost ? 'selected' : ''}>Host: ${esc(n)}</option>`).join('');
+
+    const turnsHTML = turns.length === 0
+      ? `<div class="placeholder-msg" style="padding:6px 2px">
+          ${hasAnyAnswer
+            ? `Click <strong>Synthesize answers</strong> to compare ${assistants.length === 1 ? 'the answer' : 'where the assistants agree and differ'}, or ask a follow-up question below.`
+            : 'Discussion unlocks once at least one assistant finishes answering.'}
+        </div>`
+      : turns.map(t => {
+          if (t.role === 'user') {
+            return `<div class="turn user">
+              <div class="turn-meta"><span>You</span><span>${esc(formatDate(t.created))}</span></div>
+              <div style="white-space:pre-wrap;word-break:break-word">${esc(t.text)}</div>
+            </div>`;
+          }
+          const label = t.synthesize ? `Synthesis · ${t.host}` : `Host · ${t.host}`;
+          const content = t.error && !t.text
+            ? `<div style="color:var(--danger)">${esc(t.error)}</div>`
+            : `<div class="md">${renderMarkdown(t.text)}</div>${t.error ? `<div style="color:var(--warn);margin-top:8px;font-size:12.5px">${esc(t.error)}</div>` : ''}`;
+          return `<div class="turn assistant">
+            <div class="turn-meta">
+              <span>${esc(label)}</span>
+              <span style="display:inline-flex;gap:8px;align-items:center">
+                <span>${esc(formatDate(t.created))}</span>
+                ${t.text ? `<button class="icon-btn" data-copy-turn="${esc(t.id)}" style="padding:2px 7px;font-size:11.5px">Copy</button>` : ''}
+              </span>
+            </div>
+            ${content}
+          </div>`;
+        }).join('');
+
+    document.getElementById('mainContent').innerHTML = `
+      <div class="run-wrap">
+        <section class="run-header">
+          <h2 class="run-question">${esc(run.question)}</h2>
+          <div class="run-meta-row">
+            <div class="meta-tags">
+              <span class="tag">${esc(formatDate(run.created))}</span>
+              <span class="tag">${run.mode === 'project' ? 'Project mode' : 'General mode'}</span>
+              ${run.mode === 'project' && run.workspace ? `<span class="tag mono">${esc(run.workspace)}</span>` : ''}
+              <span class="tag mono">${esc(run.id)}</span>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              ${retryable.length > 0 && !isActive ? `<button class="secondary-btn" id="retryBtn">Retry missing (${esc(retryable.join(', '))})</button>` : ''}
+              <button class="secondary-btn" id="copyResumeBtn" title="Copy command to continue in your terminal">Copy terminal resume</button>
+            </div>
+          </div>
+        </section>
+
+        ${progressHTML}
+
+        <section class="discussion-card">
+          <div class="discussion-head">
+            <span class="section-title">Synthesis &amp; Follow-up Discussion</span>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+              ${eligible.length > 0
+                ? `<select class="select" id="discussHostSelect" ${isActive ? 'disabled' : ''}>${hostOptions}</select>
+                   <button class="secondary-btn" id="synthBtn" ${canDiscuss ? '' : 'disabled'}>${turns.some(t => t.synthesize) ? 'Re-synthesize' : 'Synthesize answers'}</button>`
+                : `<span class="hint-text">Re-enable an original participant in Settings to discuss.</span>`}
+            </div>
+          </div>
+          <div class="discussion-turns" id="discussionTurns">${turnsHTML}</div>
+          <div class="discuss-composer">
+            <textarea class="discuss-input" id="discussInput" rows="1" placeholder="${canDiscuss ? 'Ask a follow-up question about these answers… (Ctrl+Enter to send)' : 'Waiting for answers…'}" ${canDiscuss ? '' : 'disabled'}>${esc(prevDiscussVal)}</textarea>
+            <button class="primary-btn" id="sendDiscussBtn" ${canDiscuss ? '' : 'disabled'}>Send</button>
+          </div>
+        </section>
+
+        <section style="display:flex;flex-direction:column;gap:12px">
+          <div class="section-bar">
+            <span class="section-title">Independent Answers (${assistants.length})</span>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+              <div class="segmented">
+                <button type="button" data-view="columns" class="${state.viewMode === 'columns' ? 'active' : ''}">Side by side</button>
+                <button type="button" data-view="tabs" class="${state.viewMode === 'tabs' ? 'active' : ''}">Tabs</button>
+              </div>
+              <button type="button" class="icon-btn" id="expandBtn">${state.expanded ? 'Compact height' : 'Expand all'}</button>
+            </div>
+          </div>
+          ${tabsHTML}
+          <div class="answers-grid ${state.viewMode === 'tabs' ? 'tabbed' : ''}">${cardsHTML}</div>
+        </section>
+      </div>
+    `;
+
+    // Bind events
+    document.querySelectorAll('[data-view]').forEach(btn => {
+      btn.onclick = () => {
+        state.viewMode = btn.dataset.view;
+        localStorage.setItem('chorus_view_mode', state.viewMode);
+        renderRun();
+      };
+    });
+    document.querySelectorAll('[data-tab]').forEach(btn => {
+      btn.onclick = () => { state.activeTab = btn.dataset.tab; renderRun(); };
+    });
+    document.getElementById('expandBtn').onclick = () => { state.expanded = !state.expanded; renderRun(); };
+    document.getElementById('copyResumeBtn').onclick = () => copyText(`chorus resume ${run.id}`, 'Copied terminal resume command');
+    const retryBtn = document.getElementById('retryBtn');
+    if (retryBtn) retryBtn.onclick = () => retryRun(run.id);
+    const cancelBtn = document.getElementById('cancelJobBtn');
+    if (cancelBtn) cancelBtn.onclick = () => cancelRun(run.id);
+
+    document.querySelectorAll('[data-diag]').forEach(btn => {
+      btn.onclick = () => { state.showDiag[btn.dataset.diag] = !state.showDiag[btn.dataset.diag]; renderRun(); };
+    });
+    document.querySelectorAll('[data-copy-ans]').forEach(btn => {
+      btn.onclick = () => copyText(d.answers?.[btn.dataset.copyAns] || '', `Copied ${btn.dataset.copyAns} answer`);
+    });
+    document.querySelectorAll('[data-copy-turn]').forEach(btn => {
+      btn.onclick = () => {
+        const turn = turns.find(x => x.id === btn.dataset.copyTurn);
+        if (turn) copyText(turn.text, 'Copied message');
+      };
+    });
+    document.querySelectorAll('.code-copy').forEach(btn => {
+      btn.onclick = () => copyText(btn.dataset.copy || '', 'Copied code');
+    });
+
+    const dhSel = document.getElementById('discussHostSelect');
+    if (dhSel) dhSel.onchange = (e) => { state.discussHost = e.target.value; };
+    const synthBtn = document.getElementById('synthBtn');
+    if (synthBtn) synthBtn.onclick = () => sendDiscussion(run.id, '', true);
+
+    const dIn = document.getElementById('discussInput');
+    const dSend = document.getElementById('sendDiscussBtn');
+    if (dIn && dSend) {
+      if (hadDiscussFocus) { dIn.focus(); dIn.selectionStart = dIn.selectionEnd = dIn.value.length; }
+      dSend.onclick = () => {
+        const text = dIn.value.trim();
+        if (!text) return;
+        dIn.value = '';
+        sendDiscussion(run.id, text, false);
+      };
+      dIn.onkeydown = (e) => {
+        if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+          e.preventDefault();
+          dSend.click();
+        }
+      };
+    }
+  }
+
+  async function copyText(text, label) {
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast(label || 'Copied');
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+      showToast(label || 'Copied');
+    }
+  }
+
+  async function retryRun(id) {
+    showError('');
+    try {
+      await api(`/api/runs/${encodeURIComponent(id)}/retry`, { method: 'POST' });
+      await selectRun(id);
+    } catch (err) {
+      showError(err.message);
+    }
+  }
+
+  async function sendDiscussion(id, prompt, synthesize) {
+    showError('');
+    try {
+      await api(`/api/runs/${encodeURIComponent(id)}/discuss`, {
+        method: 'POST',
+        body: { prompt, host: state.discussHost, synthesize },
+      });
+      await selectRun(id);
+    } catch (err) {
+      showError(err.message);
+    }
+  }
+
+  async function cancelRun(id) {
+    try {
+      await api(`/api/runs/${encodeURIComponent(id)}/cancel`, { method: 'POST' });
+      showToast('Cancelling…');
+    } catch (err) {
+      showError(err.message);
+    }
+  }
+
+  function stopPolling() {
+    if (state.pollTimer) {
+      clearTimeout(state.pollTimer);
+      state.pollTimer = null;
+    }
+  }
+
+  async function selectRun(id) {
+    stopPolling();
+    state.selectedRunId = id;
+    state.showDiag = {};
+    showError('');
+    renderHistory();
+    await loadRunDetail(id);
+  }
+
+  async function loadRunDetail(id) {
+    try {
+      const data = await api(`/api/runs/${encodeURIComponent(id)}`);
+      if (state.selectedRunId !== id) return;
+      const wasActive = Boolean(state.runDetail?.job?.active);
+      state.runDetail = data;
+      renderRun();
+      const nowActive = Boolean(data.job && data.job.active);
+      if (nowActive) {
+        state.pollTimer = setTimeout(() => loadRunDetail(id), 500);
+      } else {
+        if (wasActive) {
+          refreshState();
+          // Auto-synthesize after an initial ask completes with at least one answer.
+          if (state.pendingAutoSynthId === id && data.job?.kind === 'ask' && (data.discussion || []).length === 0) {
+            state.pendingAutoSynthId = null;
+            const hasAns = (data.run?.assistants || []).some(n => (data.answers?.[n] || '').trim().length > 0);
+            if (hasAns && (data.eligible || []).length > 0) {
+              const preferred = data.eligible.includes(data.run.host) ? data.run.host : data.eligible[0];
+              state.discussHost = preferred;
+              sendDiscussion(id, '', true);
+            }
+          }
+        }
+      }
+    } catch (err) {
+      showError(err.message);
+    }
+  }
+
+  async function refreshState() {
+    try {
+      state.meta = await api('/api/state');
+      renderHistory();
+      renderHealthStrip();
+      if (!state.selectedRunId) renderComposer();
+    } catch (err) {
+      showError(err.message);
+    }
+  }
+
+  async function refreshHealth() {
+    state.healthLoading = true;
+    renderHealthStrip();
+    if (!document.getElementById('settingsModal').classList.contains('hidden')) renderSettingsBody();
+    try {
+      const data = await api('/api/health');
+      state.health = data.health || [];
+    } catch {
+      state.health = [];
+    } finally {
+      state.healthLoading = false;
+      renderHealthStrip();
+      if (!document.getElementById('settingsModal').classList.contains('hidden')) renderSettingsBody();
+    }
+  }
+
+  function openSettings() {
+    document.getElementById('settingsModal').classList.remove('hidden');
+    renderSettingsBody();
+    if (!state.health && !state.healthLoading) refreshHealth();
+  }
+  function closeSettings() {
+    document.getElementById('settingsModal').classList.add('hidden');
+  }
+  function renderSettingsBody() {
+    const cfg = state.meta?.config || { enabled: [], host: 'agy' };
+    const enabled = new Set(cfg.enabled || []);
+    const healthMap = {};
+    for (const h of state.health || []) healthMap[h.Name] = h.State;
+    const all = state.meta?.allAgents || ['claude', 'codex', 'agy'];
+    const body = document.getElementById('settingsBody');
+
+    const rows = all.map(n => {
+      const st = state.healthLoading ? 'Checking…' : (healthMap[n] || 'Unknown');
+      const cls = state.healthLoading ? 'live' : stateClass(st);
+      const hint = st === 'Sign-in needed'
+        ? `<div class="hint-text">Reconnect in terminal: <code>chorus login ${esc(n)}</code></div>`
+        : '';
+      return `<div class="agent-row">
+        <div class="agent-row-left">
+          <input type="checkbox" id="cfg-${esc(n)}" value="${esc(n)}" ${enabled.has(n) ? 'checked' : ''}>
+          <div>
+            <label for="cfg-${esc(n)}" style="font-weight:600;cursor:pointer">${esc(n)}</label>
+            ${hint}
+          </div>
+        </div>
+        <span class="state-badge ${cls}">${esc(st)}</span>
+      </div>`;
+    }).join('');
+
+    body.innerHTML = `
+      <div class="hint-text">Choose which assistants receive new questions and who hosts discussions by default. Each assistant uses its own installed CLI and sign-in.</div>
+      ${rows}
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding-top:4px">
+        <label for="cfgHostSelect" style="font-weight:600;font-size:13.5px">Default chat host</label>
+        <select class="select" id="cfgHostSelect">
+          ${all.map(n => `<option value="${esc(n)}" ${n === cfg.host ? 'selected' : ''}>${esc(n)}</option>`).join('')}
+        </select>
+      </div>
+      <div class="hint-text">Storage folder: <code>${esc(state.meta?.baseDir || '')}</code></div>
+    `;
+  }
+
+  async function saveSettings() {
+    const all = state.meta?.allAgents || ['claude', 'codex', 'agy'];
+    const enabled = all.filter(n => document.getElementById(`cfg-${n}`)?.checked);
+    const host = document.getElementById('cfgHostSelect')?.value || enabled[0];
+    if (enabled.length === 0) {
+      showToast('Choose at least one assistant');
+      return;
+    }
+    try {
+      await api('/api/config', { method: 'POST', body: { enabled, host } });
+      closeSettings();
+      showToast('Settings saved');
+      await refreshState();
+      if (state.selectedRunId) await loadRunDetail(state.selectedRunId);
+    } catch (err) {
+      showError(err.message);
+    }
+  }
+
+  function closeMobileSidebar() {
+    document.getElementById('sidebar').classList.remove('open');
+  }
+
+  // Wire global buttons
+  document.getElementById('newBtn').onclick = () => {
+    stopPolling();
+    state.selectedRunId = null;
+    state.runDetail = null;
+    closeMobileSidebar();
+    renderHistory();
+    renderComposer();
+  };
+  document.getElementById('mobileNewBtn').onclick = () => document.getElementById('newBtn').click();
+  document.getElementById('menuBtn').onclick = () => document.getElementById('sidebar').classList.toggle('open');
+  document.getElementById('searchInput').oninput = (e) => { state.search = e.target.value; renderHistory(); };
+  document.getElementById('settingsBtn').onclick = openSettings;
+  document.getElementById('closeSettingsBtn').onclick = closeSettings;
+  document.getElementById('refreshHealthBtn').onclick = refreshHealth;
+  document.getElementById('saveSettingsBtn').onclick = saveSettings;
+  document.getElementById('settingsModal').onclick = (e) => { if (e.target.id === 'settingsModal') closeSettings(); };
+
+  // Boot
+  refreshState().then(() => refreshHealth());
+})();
+</script>
+</body>
+</html>
