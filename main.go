@@ -283,9 +283,19 @@ func runCommand(o Options) int {
 		if errors.Is(err, context.Canceled) {
 			return 130
 		}
+		a.holdOnError(o)
 		return 1
 	}
 	return 0
+}
+
+// holdOnError keeps a double-clicked window open long enough to read the error.
+func (a *App) holdOnError(o Options) {
+	if !o.Bare || a.openConsole() != nil {
+		return
+	}
+	fmt.Fprint(a.out, "Press Enter to close.")
+	_, _ = a.reader.ReadString('\n')
 }
 func (a *App) run(ctx context.Context, o Options) error {
 	switch o.Command {

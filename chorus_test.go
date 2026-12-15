@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -670,5 +671,32 @@ func TestCorruptHistoryNeverDispatches(t *testing.T) {
 	}
 	if _, err := findRun(base, "older"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestBareLaunchErrorWaitsForEnter(t *testing.T) {
+	helpers(t)
+	busy, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer busy.Close()
+	o := Options{Command: "ui", Bare: true, Port: busy.Addr().(*net.TCPAddr).Port, NoOpen: true, Base: t.TempDir(), Timeout: 3, Mode: "general", Host: "agy"}
+	a := &App{output: io.Discard}
+	fakeConsole(t, a, "\n")
+	if err := a.run(context.Background(), o); err == nil || !strings.Contains(err.Error(), "could not start local UI server") {
+		t.Fatalf("expected port-in-use error, got %v", err)
+	}
+	a.holdOnError(o)
+	if got := read(a.out.Name()); !strings.Contains(got, "Press Enter to close.") {
+		t.Fatalf("bare launch did not wait: %q", got)
+	}
+
+	plain := &App{output: io.Discard}
+	fakeConsole(t, plain, "\n")
+	o.Bare = false
+	plain.holdOnError(o)
+	if got := read(plain.out.Name()); got != "" {
+		t.Fatalf("explicit chorus ui must exit without waiting: %q", got)
 	}
 }
