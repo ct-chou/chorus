@@ -4,6 +4,7 @@ package main
 import (
 	"bufio"
 	"context"
+	_ "embed"
 	"errors"
 	"fmt"
 	"io"
@@ -17,7 +18,10 @@ import (
 	"time"
 )
 
-var version = "dev"
+//go:embed VERSION
+var releaseVersion string
+
+var version = strings.TrimSpace(releaseVersion)
 
 const usage = `Chorus — your assistants, one conversation.
 
