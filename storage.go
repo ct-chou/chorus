@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -143,20 +144,32 @@ func loadRun(dir string) (*Run, error) {
 		return nil, err
 	}
 	r := &Run{Dir: abs, Results: map[string]Result{}}
-	if b, err := os.ReadFile(filepath.Join(abs, "run.json")); err == nil {
+	metadata := filepath.Join(abs, "run.json")
+	b, err := os.ReadFile(metadata)
+	if err == nil {
 		if err = json.Unmarshal(b, r); err != nil {
 			return nil, fmt.Errorf("cannot read saved discussion: %w", err)
 		}
 		if r.Mode != "general" && r.Mode != "project" {
 			return nil, fmt.Errorf("invalid mode in saved discussion")
 		}
+		if len(r.Assistants) == 0 || len(selected(r.Assistants)) != len(r.Assistants) {
+			return nil, fmt.Errorf("cannot verify original assistants in %s. Restore the saved assistant list before retrying or resuming", metadata)
+		}
 		if r.Results == nil {
 			r.Results = map[string]Result{}
 		}
 		return r, nil
 	}
-	// Import pre-binary runs without executing their generated resume.sh.
-	b, err := os.ReadFile(filepath.Join(abs, "query.txt"))
+	if !os.IsNotExist(err) {
+		return nil, err
+	}
+	// Only Bash runs have a replay script. Never execute it or assume that
+	// a missing metadata file authorizes sending a question to every assistant.
+	if st, e := os.Lstat(filepath.Join(abs, "resume.sh")); e != nil || !st.Mode().IsRegular() {
+		return nil, fmt.Errorf("missing discussion metadata in %s", abs)
+	}
+	b, err = os.ReadFile(filepath.Join(abs, "query.txt"))
 	if err != nil {
 		return nil, fmt.Errorf("not a saved Chorus discussion: %s", abs)
 	}
@@ -171,9 +184,15 @@ func loadRun(dir string) (*Run, error) {
 	st, _ := os.Stat(abs)
 	r.Created = st.ModTime()
 	for _, n := range names {
-		code := 1
-		fmt.Sscan(read(filepath.Join(abs, n+".status")), &code)
+		code, err := strconv.Atoi(strings.TrimSpace(read(filepath.Join(abs, n+".status"))))
+		if err != nil || code < 0 || code > 255 {
+			continue
+		}
+		r.Assistants = append(r.Assistants, n)
 		r.Results[n] = resultFor(abs, n, code)
+	}
+	if len(r.Assistants) == 0 {
+		return nil, fmt.Errorf("cannot verify original assistants in %s", abs)
 	}
 	return r, nil
 }
@@ -188,9 +207,23 @@ func listRuns(base string) ([]*Run, error) {
 	var runs []*Run
 	for _, e := range entries {
 		if e.IsDir() {
-			if r, err := loadRun(filepath.Join(base, e.Name())); err == nil {
-				runs = append(runs, r)
+			dir := filepath.Join(base, e.Name())
+			r, err := loadRun(dir)
+			if err != nil {
+				// Keep damaged entries in date order so "latest" cannot silently
+				// select an older question. Explicit IDs still work for healthy runs.
+				_, qerr := os.Lstat(filepath.Join(dir, "query.txt"))
+				_, merr := os.Lstat(filepath.Join(dir, "run.json"))
+				if os.IsNotExist(qerr) && os.IsNotExist(merr) {
+					continue
+				}
+				info, err := e.Info()
+				if err != nil {
+					return nil, err
+				}
+				r = &Run{Dir: dir, ID: e.Name(), Created: info.ModTime(), Question: "[Unavailable — check saved discussion files]"}
 			}
+			runs = append(runs, r)
 		}
 	}
 	sort.Slice(runs, func(i, j int) bool { return runs[i].Created.After(runs[j].Created) })
@@ -210,7 +243,7 @@ func findRun(base, id string) (*Run, error) {
 	if len(runs) == 0 {
 		return nil, fmt.Errorf("no saved discussions yet")
 	}
-	return runs[0], nil
+	return loadRun(runs[0].Dir)
 }
 func workspace(r *Run) error {
 	if r.Mode == "project" {
@@ -234,11 +267,8 @@ func workspace(r *Run) error {
 	return nil
 }
 
-// Legacy settings and discussions included every assistant.
+// Normalize known assistants without expanding an empty selection.
 func selected(list []string) []string {
-	if len(list) == 0 {
-		return names
-	}
 	var result []string
 	for _, n := range names {
 		if slices.Contains(list, n) {

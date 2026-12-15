@@ -155,6 +155,14 @@ Before overwriting their current answer files, it archives the previous attempt.
 No answers are automatically deleted. `--no-interactive` disables login/recovery
 prompts and chat handoff, so it also works in CI or without a terminal.
 
+If history marks a discussion unavailable, Chorus cannot verify its saved data.
+Retry and resume stop before contacting assistants. You can still read the
+saved text files directly or open another discussion by ID. Restore the original
+`run.json` from backup if available. Early Go runs without an assistant list
+also require a verified list before reopening. For Bash runs without JSON,
+Chorus requires a regular `resume.sh` file and uses only assistants with valid
+status files. It never executes the script.
+
 Each run contains:
 
 - `query.txt`, plus `claude.md`, `codex.md`, and `agy.md`.

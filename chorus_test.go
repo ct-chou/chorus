@@ -109,7 +109,7 @@ func helpers(t *testing.T) string {
 func testRun(t *testing.T, mode string) *Run {
 	t.Helper()
 	dir := t.TempDir()
-	r := &Run{Dir: dir, ID: filepath.Base(dir), Created: time.Now(), Question: "What about A & B? 'quotes' \"double\" %PATH% $HOME\n第二行", Mode: mode, Host: "agy", Timeout: 3, Results: map[string]Result{}}
+	r := &Run{Assistants: names, Dir: dir, ID: filepath.Base(dir), Created: time.Now(), Question: "What about A & B? 'quotes' \"double\" %PATH% $HOME\n第二行", Mode: mode, Host: "agy", Timeout: 3, Results: map[string]Result{}}
 	if mode == "project" {
 		r.Workspace = t.TempDir()
 	}
@@ -339,6 +339,7 @@ func TestSetupAndHistory(t *testing.T) {
 }
 func TestLegacyAndMissingWorkspace(t *testing.T) {
 	d := t.TempDir()
+	_ = write(filepath.Join(d, "resume.sh"), "#!/bin/sh")
 	_ = write(filepath.Join(d, "query.txt"), "old question")
 	_ = write(filepath.Join(d, "mode.txt"), "general")
 	_ = write(filepath.Join(d, "workspace.txt"), filepath.Join(d, "gone"))
@@ -352,7 +353,7 @@ func TestLegacyAndMissingWorkspace(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer os.RemoveAll(r.Workspace)
-	if r.Results["claude"].State != "Ready" {
+	if strings.Join(r.Assistants, ",") != "claude" || r.Results["claude"].State != "Ready" {
 		t.Fatal(r.Results)
 	}
 	r.Mode = "project"
@@ -625,5 +626,49 @@ func TestSavedChatCannotReachNewAssistant(t *testing.T) {
 	}
 	if size(filepath.Join(capture, "claude.invoked")) != 0 || size(filepath.Join(capture, "codex.calls")) == 0 {
 		t.Fatal("wrong host")
+	}
+}
+
+func TestCorruptHistoryNeverDispatches(t *testing.T) {
+	capture := helpers(t)
+	base := t.TempDir()
+	older := testRun(t, "general")
+	older.Created = time.Now().Add(-time.Hour)
+	older.Dir = filepath.Join(base, "older")
+	if err := saveRun(older); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(base, "latest-broken")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []string{"query.txt", "codex.status"} {
+		if err := write(filepath.Join(dir, file), "0"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := &App{output: io.Discard}
+	fakeConsole(t, a, "\n")
+	for _, raw := range []string{"absent", `{"mode":"general"}`, `{"mode":"general","assistants":null}`, `{"mode":"general","assistants":[]}`, `{"mode":"general","assistants":["codex","unknown"]}`, `{"mode":"general","assistants":["agy","agy"]}`, "{"} {
+		if raw != "absent" {
+			if err := write(filepath.Join(dir, "run.json"), raw); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, cmd := range []string{"resume", "retry"} {
+			for _, id := range []string{dir, "latest"} {
+				if err := a.run(context.Background(), Options{Command: cmd, Args: []string{id}, Base: base, Host: "agy"}); err == nil {
+					t.Fatalf("%s %s accepted %s", cmd, id, raw)
+				}
+			}
+		}
+	}
+	for _, n := range names {
+		if size(filepath.Join(capture, n+".invoked")) > 0 {
+			t.Fatalf("contacted %s", n)
+		}
+	}
+	if _, err := findRun(base, "older"); err != nil {
+		t.Fatal(err)
 	}
 }
