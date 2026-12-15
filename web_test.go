@@ -97,6 +97,77 @@ func TestParseUICommand(t *testing.T) {
 	if _, err := parse([]string{"ui", "extra"}); err == nil {
 		t.Fatal("expected positional argument error for ui")
 	}
+	if o.Bare {
+		t.Fatal("explicit chorus ui is not a bare launch")
+	}
+}
+
+func TestBareLaunchOpensUI(t *testing.T) {
+	helpers(t)
+	old := stdinInteractive
+	t.Cleanup(func() { stdinInteractive = old })
+	stdinInteractive = func() bool { return true }
+	for _, args := range [][]string{{}, {"--port", "0", "--no-open"}} {
+		o, err := parse(args)
+		if err != nil || o.Command != "ui" || !o.Bare {
+			t.Fatalf("%v: %+v %v", args, o, err)
+		}
+	}
+	// A broken settings file must not stop the UI from opening.
+	if err := os.MkdirAll(filepath.Dir(configFile()), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := write(configFile(), "{broken"); err != nil {
+		t.Fatal(err)
+	}
+	if o, err := parse(nil); err != nil || o.Command != "ui" {
+		t.Fatalf("corrupt config blocked UI: %+v %v", o, err)
+	}
+	os.Remove(configFile())
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"ask"}, "ask"},
+		{[]string{"a question"}, "ask"},
+		{[]string{"-"}, "ask"},
+		{[]string{"--no-interactive"}, "ask"},
+	} {
+		o, err := parse(tc.args)
+		if err != nil || o.Command != tc.want || o.Bare {
+			t.Fatalf("%v: %+v %v", tc.args, o, err)
+		}
+	}
+	stdinInteractive = func() bool { return false } // piped stdin
+	if o, err := parse(nil); err != nil || o.Command != "ask" || o.Bare {
+		t.Fatalf("piped: %+v %v", o, err)
+	}
+}
+
+// A double-clicked program gets a console (Windows) or terminal as stdin; a
+// script gets a pipe. os.DevNull is a character device on every OS.
+func TestStdinInteractiveDefault(t *testing.T) {
+	old := os.Stdin
+	t.Cleanup(func() { os.Stdin = old })
+	devnull, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer devnull.Close()
+	os.Stdin = devnull
+	if !stdinInteractive() {
+		t.Fatal("character device stdin should count as interactive")
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer w.Close()
+	os.Stdin = r
+	if stdinInteractive() {
+		t.Fatal("piped stdin must not open the UI")
+	}
 }
 
 func TestWebSecurityAndAuth(t *testing.T) {

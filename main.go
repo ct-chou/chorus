@@ -28,14 +28,15 @@ const usage = `Chorus — your assistants, one conversation.
   chorus quickstart                 Show the first steps and an example
   chorus help                       List commands and options
   chorus "Your question"             Ask in plain language, then discuss
-  chorus                            Enter a multiline question; finish with a dot
+  chorus                            Open the browser UI (same as double-clicking)
+  chorus ask                        Type a multiline question in the terminal; finish with a dot
   chorus setup                      Choose assistants, sign in, choose a host
   chorus doctor                     Check each assistant without sending a question
   chorus login claude|codex|agy      Sign in through the assistant's own CLI
   chorus history                    Browse saved questions and dates
   chorus resume [ID|latest]          Discuss saved answers without querying again
   chorus retry [ID|latest]           Retry only failed/missing answers, then discuss
-  chorus ui                         Open the local browser UI
+  chorus ui                         Open the browser UI (options: --port, --no-open)
   chorus install                    Copy this executable into your user bin folder
 
 Options (after the command, before or after your question)
@@ -61,8 +62,8 @@ const quickStart = `Chorus quick start
 
 1. Run chorus setup to choose your assistants, sign in,
    and choose who hosts your chat. Each assistant needs its own CLI.
-2. Ask a question
-   chorus "How can I build a reading habit?"
+2. Double-click Chorus, or run chorus, to open it in your browser.
+   Or ask from the terminal: chorus "How can I build a reading habit?"
 3. When the chat opens, ask a follow-up like "Which idea should I try first?"
 
 Run chorus doctor to check your connections. If Claude needs to sign in,
@@ -77,7 +78,16 @@ type Options struct {
 	Command, Mode, Host, Base                             string
 	Timeout, Port                                         int
 	NoInteractive, Device, Help, Version, HostSet, NoOpen bool
-	Args                                                  []string
+	// Bare marks a launch with no command and no question, such as a double-click.
+	Bare bool
+	Args []string
+}
+
+// stdinInteractive reports whether stdin is a console or terminal rather than a
+// pipe or file. Tests replace it.
+var stdinInteractive = func() bool {
+	st, err := os.Stdin.Stat()
+	return err == nil && st.Mode()&os.ModeCharDevice != 0
 }
 
 func parse(args []string) (Options, error) {
@@ -86,11 +96,13 @@ func parse(args []string) (Options, error) {
 		cfg.Host = "agy"
 	}
 	o := Options{Command: "ask", Mode: "general", Host: cfg.Host, Base: baseDir(), Timeout: 120}
+	explicit := false
 	if len(args) > 0 {
 		switch args[0] {
 		case "help", "quickstart", "ask", "setup", "doctor", "login", "history", "resume", "retry", "install", "ui":
 			o.Command = args[0]
 			args = args[1:]
+			explicit = true
 		}
 	}
 	end := false
@@ -147,6 +159,11 @@ func parse(args []string) (Options, error) {
 			}
 			o.Args = append(o.Args, s)
 		}
+	}
+	// Decide before the settings check: the UI can show and repair broken settings.
+	if !explicit && len(o.Args) == 0 && !o.NoInteractive && !o.Help && !o.Version && stdinInteractive() {
+		o.Command = "ui"
+		o.Bare = true
 	}
 	if o.Mode != "general" && o.Mode != "project" {
 		return o, fmt.Errorf("mode must be general or project")
