@@ -18,6 +18,15 @@ func killTree(cmd *exec.Cmd) {
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
 }
+
+// interruptAttached asks a foreground sign-in to stop. Only the command itself is
+// signalled: it shares Chorus's process group. CLI launchers such as npm Codex
+// forward SIGTERM to the real CLI, which SIGKILL could never reach.
+func interruptAttached(cmd *exec.Cmd) {
+	if cmd.Process != nil {
+		_ = cmd.Process.Signal(syscall.SIGTERM)
+	}
+}
 func console() (*os.File, *os.File, error) {
 	f, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
 	return f, f, err

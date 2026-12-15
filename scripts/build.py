@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import subprocess
 import re
+import shutil
 import sys
 import tempfile
 import zipfile
@@ -39,18 +40,18 @@ with tempfile.TemporaryDirectory(dir=target) as staging:
             )
             archive = dist / f"{label}.zip"
             with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
-                z.write(binary, binary.name)
-                z.write(root / "GUIDE.md", "GUIDE.md")
-                z.write(root / "README.md", "README.md")
-            with zipfile.ZipFile(archive) as z:
-                for doc in ("README.md", "GUIDE.md"):
-                    if z.read(doc) != (root / doc).read_bytes():
-                        raise ValueError(f"{archive.name} contains outdated {doc}")
+                # Set Unix modes explicitly: a Windows host has no execute bit to copy,
+                # which would leave the macOS and Linux programs unrunnable after unzip.
+                for source, mode in ((binary, 0o755), (root / "GUIDE.md", 0o644), (root / "README.md", 0o644)):
+                    info = zipfile.ZipInfo.from_file(source, source.name)
+                    info.external_attr = (0o100000 | mode) << 16
+                    info.compress_type = zipfile.ZIP_DEFLATED
+                    z.writestr(info, source.read_bytes())
             checksums.append(f"{hashlib.sha256(archive.read_bytes()).hexdigest()}  {archive.name}")
             print(archive.name, flush=True)
     (dist / "SHA256SUMS").write_text("\n".join(checksums) + "\n")
 
-    current = {archive.name for archive in dist.glob("*.zip")}
+    current = {item.name for item in dist.iterdir() if item.name != "SHA256SUMS"}
     for item in dist.iterdir():
         if item.is_dir():
             folder = target / item.name
@@ -62,8 +63,13 @@ with tempfile.TemporaryDirectory(dir=target) as staging:
 
 # Restrict cleanup to Chorus package names, including the old Go labels.
 package = re.compile(
-    rf"chorus-{version_pattern}-(?:linux|windows|macos|darwin)-(?:x64|amd64|arm64)[.]zip"
+    rf"chorus-{version_pattern}-(?:linux|windows|macos|darwin)-(?:x64|amd64|arm64)(?:[.]zip)?"
 )
-for archive in target.glob("chorus-*.zip"):
-    if archive.name not in current and package.fullmatch(archive.name) and archive.is_file():
-        archive.unlink()
+for item in target.glob("chorus-*"):
+    if item.name in current or not package.fullmatch(item.name) or item.is_symlink():
+        continue
+    if item.is_file() and item.suffix == ".zip":
+        item.unlink()
+    elif item.is_dir():
+        # Unpacked folders hold only the executable this script put there.
+        shutil.rmtree(item)

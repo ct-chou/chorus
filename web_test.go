@@ -1,13 +1,19 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -97,6 +103,77 @@ func TestParseUICommand(t *testing.T) {
 	if _, err := parse([]string{"ui", "extra"}); err == nil {
 		t.Fatal("expected positional argument error for ui")
 	}
+	if o.Bare {
+		t.Fatal("explicit chorus ui is not a bare launch")
+	}
+}
+
+func TestBareLaunchOpensUI(t *testing.T) {
+	helpers(t)
+	old := stdinInteractive
+	t.Cleanup(func() { stdinInteractive = old })
+	stdinInteractive = func() bool { return true }
+	for _, args := range [][]string{{}, {"--port", "0", "--no-open"}} {
+		o, err := parse(args)
+		if err != nil || o.Command != "ui" || !o.Bare {
+			t.Fatalf("%v: %+v %v", args, o, err)
+		}
+	}
+	// A broken settings file must not stop the UI from opening.
+	if err := os.MkdirAll(filepath.Dir(configFile()), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := write(configFile(), "{broken"); err != nil {
+		t.Fatal(err)
+	}
+	if o, err := parse(nil); err != nil || o.Command != "ui" {
+		t.Fatalf("corrupt config blocked UI: %+v %v", o, err)
+	}
+	os.Remove(configFile())
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"ask"}, "ask"},
+		{[]string{"a question"}, "ask"},
+		{[]string{"-"}, "ask"},
+		{[]string{"--no-interactive"}, "ask"},
+	} {
+		o, err := parse(tc.args)
+		if err != nil || o.Command != tc.want || o.Bare {
+			t.Fatalf("%v: %+v %v", tc.args, o, err)
+		}
+	}
+	stdinInteractive = func() bool { return false } // piped stdin
+	if o, err := parse(nil); err != nil || o.Command != "ask" || o.Bare {
+		t.Fatalf("piped: %+v %v", o, err)
+	}
+}
+
+// A double-clicked program gets a console (Windows) or terminal as stdin; a
+// script gets a pipe. os.DevNull is a character device on every OS.
+func TestStdinInteractiveDefault(t *testing.T) {
+	old := os.Stdin
+	t.Cleanup(func() { os.Stdin = old })
+	devnull, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer devnull.Close()
+	os.Stdin = devnull
+	if !stdinInteractive() {
+		t.Fatal("character device stdin should count as interactive")
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer w.Close()
+	os.Stdin = r
+	if stdinInteractive() {
+		t.Fatal("piped stdin must not open the UI")
+	}
 }
 
 func TestWebSecurityAndAuth(t *testing.T) {
@@ -127,12 +204,12 @@ func TestWebSecurityAndAuth(t *testing.T) {
 	}
 	var cookie *http.Cookie
 	for _, c := range resp.Cookies() {
-		if c.Name == "chorus_token" {
+		if c.Name == "chorus_token_0" { // test server port
 			cookie = c
 		}
 	}
 	if cookie == nil || !cookie.HttpOnly || cookie.SameSite != http.SameSiteStrictMode {
-		t.Fatalf("expected strict HttpOnly chorus_token cookie, got %+v", cookie)
+		t.Fatalf("expected strict HttpOnly chorus_token_0 cookie, got %+v", cookie)
 	}
 
 	req, _ := http.NewRequest("GET", ts.URL+"/", nil)
@@ -407,4 +484,482 @@ func TestWebCancelRunningJob(t *testing.T) {
 	if claudeRes["state"] != "Cancelled" {
 		t.Fatalf("expected Cancelled state, got %+v", claudeRes)
 	}
+}
+
+func TestWebQuit(t *testing.T) {
+	ws, ts, _ := newTestWebServer(t)
+	for _, tc := range []struct {
+		token, method string
+		want          int
+	}{
+		{"", "POST", http.StatusUnauthorized},
+		{ws.token, "GET", http.StatusMethodNotAllowed},
+		{ws.token, "POST", http.StatusOK},
+		{ws.token, "POST", http.StatusOK}, // a second quit must not panic
+	} {
+		resp := apiReq(t, ts, tc.token, tc.method, "/api/quit", nil)
+		resp.Body.Close()
+		if resp.StatusCode != tc.want {
+			t.Fatalf("%s with token %t: got %d, want %d", tc.method, tc.token != "", resp.StatusCode, tc.want)
+		}
+	}
+	select {
+	case <-ws.quit:
+	default:
+		t.Fatal("quit was not signalled")
+	}
+}
+
+func TestServeUIQuitExits(t *testing.T) {
+	helpers(t)
+	pr, pw := io.Pipe()
+	lines := make(chan string, 16)
+	go func() {
+		sc := bufio.NewScanner(pr)
+		for sc.Scan() {
+			lines <- sc.Text()
+		}
+		close(lines)
+	}()
+	a := &App{output: pw}
+	done := make(chan error, 1)
+	go func() {
+		done <- a.serveUI(context.Background(), Options{Port: 0, NoOpen: true, Base: t.TempDir(), Timeout: 3, Mode: "general", Host: "agy"})
+		pw.Close()
+	}()
+	var url string
+	for url == "" {
+		select {
+		case l := <-lines:
+			if strings.Contains(l, "?token=") {
+				url = strings.TrimSpace(l)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("UI address was never printed")
+		}
+	}
+	base, token, _ := strings.Cut(url, "/?token=")
+	req, _ := http.NewRequest("POST", base+"/api/quit", nil)
+	req.Header.Set("X-Chorus-Token", token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("quit returned %d", resp.StatusCode)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("serveUI did not return after quit")
+	}
+	var rest []string
+	for l := range lines {
+		rest = append(rest, l)
+	}
+	if !strings.Contains(strings.Join(rest, "\n"), "Chorus stopped.") {
+		t.Fatalf("missing stop message: %q", rest)
+	}
+}
+
+// newLoginTestServer is newTestWebServer with the server context's cancel
+// exposed and a console that writes to one file the test can read.
+func newLoginTestServer(t *testing.T) (*webServer, *httptest.Server, context.CancelFunc, string) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	ws, err := newWebServer(ctx, filepath.Join(t.TempDir(), "runs"), t.TempDir(), 10, 0)
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	consolePath := filepath.Join(t.TempDir(), "console")
+	ws.console = func() (*os.File, *os.File, error) {
+		in, err := os.Open(os.DevNull)
+		if err != nil {
+			return nil, nil, err
+		}
+		out, err := os.OpenFile(consolePath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+		if err != nil {
+			in.Close()
+			return nil, nil, err
+		}
+		return in, out, nil
+	}
+	ts := httptest.NewServer(ws.handler())
+	t.Cleanup(func() {
+		cancel()
+		ts.Close()
+		ws.wg.Wait()
+	})
+	return ws, ts, cancel, consolePath
+}
+
+func loginState(t *testing.T, ts *httptest.Server, token string) (map[string]any, map[string]any) {
+	t.Helper()
+	resp := apiReq(t, ts, token, "GET", "/api/state", nil)
+	defer resp.Body.Close()
+	var out struct {
+		Logins       map[string]any `json:"logins"`
+		InstallLinks map[string]any `json:"installLinks"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatal(err)
+	}
+	return out.Logins, out.InstallLinks
+}
+
+func waitLogin(t *testing.T, ts *httptest.Server, token, name string) string {
+	t.Helper()
+	deadline := time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline) {
+		logins, _ := loginState(t, ts, token)
+		if st, _ := logins[name].(string); st != "" && st != "running" {
+			return st
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("sign-in for %s never finished", name)
+	return ""
+}
+
+func postStatus(t *testing.T, ts *httptest.Server, token, method, path string) (int, string) {
+	t.Helper()
+	resp := apiReq(t, ts, token, method, path, nil)
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(b)
+}
+
+func TestWebLogin(t *testing.T) {
+	capture := helpers(t)
+	t.Setenv("CHORUS_TEST_EXPIRED", "claude")
+	ws, ts, _, consolePath := newLoginTestServer(t)
+
+	if code, _ := postStatus(t, ts, "", "POST", "/api/login/claude"); code != http.StatusUnauthorized {
+		t.Fatalf("no token: %d", code)
+	}
+	if code, _ := postStatus(t, ts, ws.token, "GET", "/api/login/claude"); code != http.StatusMethodNotAllowed {
+		t.Fatalf("GET: %d", code)
+	}
+	if code, _ := postStatus(t, ts, ws.token, "POST", "/api/login/bogus"); code != http.StatusBadRequest {
+		t.Fatalf("unknown assistant: %d", code)
+	}
+
+	working := ws.console
+	ws.console = func() (*os.File, *os.File, error) { return nil, nil, os.ErrNotExist }
+	if code, body := postStatus(t, ts, ws.token, "POST", "/api/login/claude"); code != http.StatusConflict || !strings.Contains(body, "chorus login claude") {
+		t.Fatalf("no console: %d %s", code, body)
+	}
+	ws.console = working
+
+	if code, body := postStatus(t, ts, ws.token, "POST", "/api/login/claude"); code != http.StatusAccepted {
+		t.Fatalf("start: %d %s", code, body)
+	}
+	if st := waitLogin(t, ts, ws.token, "claude"); st != "done" {
+		t.Fatalf("claude sign-in ended %q", st)
+	}
+	if !strings.Contains(read(consolePath), "Signing in to claude.") {
+		t.Fatalf("console line missing: %q", read(consolePath))
+	}
+	if read(filepath.Join(capture, "claude.login")) != "signed in" {
+		t.Fatal("the assistant's own login did not run")
+	}
+
+	t.Setenv("CHORUS_TEST_EXPIRED", "codex")
+	t.Setenv("CHORUS_TEST_LOGIN_FAIL", "codex")
+	if code, body := postStatus(t, ts, ws.token, "POST", "/api/login/codex"); code != http.StatusAccepted {
+		t.Fatalf("start codex: %d %s", code, body)
+	}
+	if st := waitLogin(t, ts, ws.token, "codex"); st != "failed" {
+		t.Fatalf("codex sign-in ended %q", st)
+	}
+
+	agy, err := exec.LookPath("agy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(agy); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", filepath.Dir(agy)) // hide any real agy on this machine
+	if code, body := postStatus(t, ts, ws.token, "POST", "/api/login/agy"); code != http.StatusNotFound || !strings.Contains(body, "Install") {
+		t.Fatalf("missing agy: %d %s", code, body)
+	}
+
+	_, links := loginState(t, ts, ws.token)
+	if links["claude"] != "https://code.claude.com/docs/en/setup" || links["codex"] != "https://developers.openai.com/codex/cli/" || links["agy"] != nil {
+		t.Fatalf("install links: %v", links)
+	}
+}
+
+func TestWebLoginBusy(t *testing.T) {
+	helpers(t)
+	t.Setenv("CHORUS_TEST_SLEEP", "claude")
+	ws, ts, _, _ := newLoginTestServer(t)
+	if code, body := postStatus(t, ts, ws.token, "POST", "/api/login/claude"); code != http.StatusAccepted {
+		t.Fatalf("first: %d %s", code, body)
+	}
+	if code, body := postStatus(t, ts, ws.token, "POST", "/api/login/codex"); code != http.StatusConflict || !strings.Contains(body, "Finish the current sign-in first.") {
+		t.Fatalf("second: %d %s", code, body)
+	}
+}
+
+func TestWebQuitStopsRunningLogin(t *testing.T) {
+	helpers(t)
+	t.Setenv("CHORUS_TEST_SLEEP", "claude")
+	ws, ts, cancel, _ := newLoginTestServer(t)
+	if code, body := postStatus(t, ts, ws.token, "POST", "/api/login/claude"); code != http.StatusAccepted {
+		t.Fatalf("start: %d %s", code, body)
+	}
+	time.Sleep(200 * time.Millisecond) // let the sleeping login start
+	cancel()                           // what serveUI does on quit
+	stopped := make(chan struct{})
+	go func() { ws.wg.Wait(); close(stopped) }()
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("shutdown hung on a running sign-in")
+	}
+	ws.loginMu.Lock()
+	st := ws.logins["claude"]
+	ws.loginMu.Unlock()
+	if st != "failed" {
+		t.Fatalf("interrupted sign-in recorded %q", st)
+	}
+}
+
+func TestIndexHasQuitAndSignIn(t *testing.T) {
+	ws, ts, _ := newTestWebServer(t)
+	req, _ := http.NewRequest("GET", ts.URL+"/", nil)
+	req.AddCookie(&http.Cookie{Name: "chorus_token_0", Value: ws.token})
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	page := string(b)
+	for _, want := range []string{
+		`id="quitBtn"`, `id="mobileQuitBtn"`, `'/api/quit'`, `/api/login/`, `data-login=`, `installLinks`,
+		"Chorus has stopped. You can close this tab.",
+		"Answers are still arriving. Stop Chorus anyway? Saved answers stay in history and you can retry the rest later.",
+		"Follow the steps in your browser. If it asks for a code, look at the Chorus window.",
+		"Install agy from your Antigravity distribution.",
+		"data-cancel-login=", "method: 'DELETE'",
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("page is missing %q", want)
+		}
+	}
+}
+
+// The npm Codex launcher runs the real CLI as a child. Stopping a sign-in must
+// reach that child, or it keeps the Windows console window open.
+func TestWebQuitStopsLoginBehindWrapper(t *testing.T) {
+	capture := helpers(t)
+	t.Setenv("CHORUS_TEST_LOGIN_CHILD", "codex")
+	ws, ts, cancel, _ := newLoginTestServer(t)
+	if code, body := postStatus(t, ts, ws.token, "POST", "/api/login/codex"); code != http.StatusAccepted {
+		t.Fatalf("start: %d %s", code, body)
+	}
+	beat := filepath.Join(capture, "codex.heartbeat")
+	deadline := time.Now().Add(5 * time.Second)
+	for read(beat) == "" {
+		if time.Now().After(deadline) {
+			t.Fatal("the wrapped sign-in never started")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	cancel()
+	stopped := make(chan struct{})
+	go func() { ws.wg.Wait(); close(stopped) }()
+	select {
+	case <-stopped:
+	case <-time.After(8 * time.Second):
+		t.Fatal("shutdown hung on a wrapped sign-in")
+	}
+	last := read(beat)
+	time.Sleep(600 * time.Millisecond)
+	if now := read(beat); now != last {
+		t.Fatalf("the real sign-in kept running after quit (%s -> %s)", last, now)
+	}
+}
+
+func TestWebCancelLogin(t *testing.T) {
+	helpers(t)
+	t.Setenv("CHORUS_TEST_SLEEP", "claude")
+	t.Setenv("CHORUS_TEST_EXPIRED", "claude")
+	ws, ts, _, _ := newLoginTestServer(t)
+	if code, body := postStatus(t, ts, ws.token, "DELETE", "/api/login/codex"); code != http.StatusOK || !strings.Contains(body, `"cancelled":false`) {
+		t.Fatalf("cancel with nothing running: %d %s", code, body)
+	}
+	if code, body := postStatus(t, ts, ws.token, "POST", "/api/login/claude"); code != http.StatusAccepted {
+		t.Fatalf("start: %d %s", code, body)
+	}
+	if code, body := postStatus(t, ts, ws.token, "DELETE", "/api/login/claude"); code != http.StatusOK || !strings.Contains(body, `"cancelled":true`) {
+		t.Fatalf("cancel: %d %s", code, body)
+	}
+	if st := waitLogin(t, ts, ws.token, "claude"); st != "cancelled" {
+		t.Fatalf("cancelled sign-in ended %q", st)
+	}
+	t.Setenv("CHORUS_TEST_SLEEP", "")
+	if code, body := postStatus(t, ts, ws.token, "POST", "/api/login/codex"); code != http.StatusAccepted {
+		t.Fatalf("a cancelled sign-in must not block the next one: %d %s", code, body)
+	}
+}
+
+// Browsers share cookies across ports on one host, so each copy of Chorus must
+// use its own cookie or opening a second copy breaks reloading the first.
+func TestSessionCookieIsPerPort(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ws, err := newWebServer(ctx, t.TempDir(), t.TempDir(), 10, 8787)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(ws.handler())
+	defer ts.Close()
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.Get(ts.URL + "/?token=" + ws.token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	cookies := resp.Cookies()
+	if len(cookies) != 1 || cookies[0].Name != "chorus_token_8787" {
+		t.Fatalf("cookies: %+v", cookies)
+	}
+	for name, want := range map[string]int{"chorus_token_8787": http.StatusOK, "chorus_token": http.StatusForbidden, "chorus_token_9999": http.StatusForbidden} {
+		req, _ := http.NewRequest("GET", ts.URL+"/", nil)
+		req.AddCookie(&http.Cookie{Name: name, Value: ws.token})
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Fatalf("cookie %s: got %d, want %d", name, resp.StatusCode, want)
+		}
+	}
+}
+
+// startTestUI runs serveUI with output captured line by line. It returns the
+// printed address (empty if none), the collected lines and the result channel.
+func startTestUI(t *testing.T, base string) (string, *[]string, chan error) {
+	t.Helper()
+	pr, pw := io.Pipe()
+	lines := make(chan string, 64)
+	go func() {
+		sc := bufio.NewScanner(pr)
+		for sc.Scan() {
+			lines <- sc.Text()
+		}
+		close(lines)
+	}()
+	a := &App{output: pw}
+	done := make(chan error, 1)
+	go func() {
+		done <- a.serveUI(context.Background(), Options{Port: 0, NoOpen: true, Base: base, Timeout: 3, Mode: "general", Host: "agy"})
+		pw.Close()
+	}()
+	var seen []string
+	for {
+		select {
+		case l, ok := <-lines:
+			if !ok {
+				return "", &seen, done
+			}
+			seen = append(seen, l)
+			if strings.Contains(l, "?token=") {
+				go func() {
+					for range lines {
+					}
+				}()
+				return strings.TrimSpace(l[strings.Index(l, "http://"):]), &seen, done
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("UI address was never printed")
+		}
+	}
+}
+
+func quitTestUI(t *testing.T, url string, done chan error) {
+	t.Helper()
+	base, token, _ := strings.Cut(url, "/?token=")
+	req, _ := http.NewRequest("POST", base+"/api/quit", nil)
+	req.Header.Set("X-Chorus-Token", token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("serveUI did not stop")
+	}
+}
+
+func TestSecondCopyOpensRunningCopy(t *testing.T) {
+	helpers(t)
+	base := t.TempDir()
+	first, _, firstDone := startTestUI(t, base)
+
+	second, lines, secondDone := startTestUI(t, base)
+	select {
+	case err := <-secondDone:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("second copy kept running")
+	}
+	if second != first {
+		t.Fatalf("second copy pointed at %q, want the running copy %q (output %q)", second, first, *lines)
+	}
+	if !strings.Contains(strings.Join(*lines, "\n"), "already running") {
+		t.Fatalf("no explanation printed: %q", *lines)
+	}
+
+	quitTestUI(t, first, firstDone)
+	if _, err := os.Stat(uiInstanceFile(base)); !os.IsNotExist(err) {
+		t.Fatalf("instance file left after quit: %v", err)
+	}
+}
+
+func TestStaleInstanceFileIsIgnored(t *testing.T) {
+	helpers(t)
+	base := t.TempDir()
+	// A copy that crashed: its address no longer answers.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadPort := ln.Addr().(*net.TCPAddr).Port
+	ln.Close()
+	if err := saveJSON(uiInstanceFile(base), map[string]any{"pid": 1, "port": deadPort, "token": "stale"}); err != nil {
+		t.Fatal(err)
+	}
+	url, lines, done := startTestUI(t, base)
+	if url == "" || strings.Contains(url, fmt.Sprintf(":%d/", deadPort)) {
+		t.Fatalf("did not start a fresh copy: %q", *lines)
+	}
+	info, err := os.Stat(uiInstanceFile(base))
+	if err != nil || (runtime.GOOS != "windows" && info.Mode().Perm() != 0600) {
+		t.Fatalf("instance file must exist and be private: %v %v", info, err)
+	}
+	var rec struct {
+		Port int `json:"port"`
+	}
+	if err := json.Unmarshal([]byte(read(uiInstanceFile(base))), &rec); err != nil || !strings.Contains(url, fmt.Sprintf(":%d/", rec.Port)) {
+		t.Fatalf("instance file does not point at the new copy: %q vs %s", read(uiInstanceFile(base)), url)
+	}
+	quitTestUI(t, url, done)
 }

@@ -7,11 +7,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -41,6 +45,23 @@ func fakeAgent(name string) int {
 		return 0
 	}
 	if login {
+		if os.Getenv("CHORUS_TEST_LOGIN_GRANDCHILD") == "1" {
+			// The real CLI behind a wrapper: it keeps working until stopped.
+			for i := 0; i < 300; i++ {
+				_ = write(filepath.Join(dir, name+".heartbeat"), strconv.Itoa(i))
+				time.Sleep(100 * time.Millisecond)
+			}
+			return 0
+		}
+		if os.Getenv("CHORUS_TEST_LOGIN_CHILD") == name {
+			return fakeLoginWrapper()
+		}
+		if os.Getenv("CHORUS_TEST_LOGIN_FAIL") == name {
+			return 1
+		}
+		if os.Getenv("CHORUS_TEST_SLEEP") == name {
+			time.Sleep(30 * time.Second)
+		}
 		_ = write(filepath.Join(dir, name+".login"), "signed in")
 		return 0
 	}
@@ -66,6 +87,28 @@ func fakeAgent(name string) int {
 	fmt.Println("Answer from", name)
 	return 0
 }
+
+// fakeLoginWrapper behaves like the npm Codex launcher: it starts the real CLI
+// as a child and forwards SIGINT and SIGTERM to it, but cannot forward SIGKILL.
+func fakeLoginWrapper() int {
+	child := exec.Command(os.Args[0], os.Args[1:]...)
+	child.Env = append(os.Environ(), "CHORUS_TEST_LOGIN_GRANDCHILD=1")
+	if err := child.Start(); err != nil {
+		return 1
+	}
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		for s := range sig {
+			_ = child.Process.Signal(s)
+		}
+	}()
+	if err := child.Wait(); err != nil {
+		return 1
+	}
+	return 0
+}
+
 func helpers(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -670,5 +713,73 @@ func TestCorruptHistoryNeverDispatches(t *testing.T) {
 	}
 	if _, err := findRun(base, "older"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestBareLaunchErrorWaitsForEnter(t *testing.T) {
+	helpers(t)
+	busy, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer busy.Close()
+	o := Options{Command: "ui", Bare: true, Port: busy.Addr().(*net.TCPAddr).Port, NoOpen: true, Base: t.TempDir(), Timeout: 3, Mode: "general", Host: "agy"}
+	a := &App{output: io.Discard}
+	fakeConsole(t, a, "\n")
+	if err := a.run(context.Background(), o); err == nil || !strings.Contains(err.Error(), "could not start local UI server") {
+		t.Fatalf("expected port-in-use error, got %v", err)
+	}
+	a.holdOnError(o)
+	if got := read(a.out.Name()); !strings.Contains(got, "Press Enter to close.") {
+		t.Fatalf("bare launch did not wait: %q", got)
+	}
+
+	plain := &App{output: io.Discard}
+	fakeConsole(t, plain, "\n")
+	o.Bare = false
+	plain.holdOnError(o)
+	if got := read(plain.out.Name()); got != "" {
+		t.Fatalf("explicit chorus ui must exit without waiting: %q", got)
+	}
+}
+
+// A double-clicked window is usually closed rather than stopped with Ctrl+C.
+// Windows reports a closed console as SIGTERM; macOS Terminal sends SIGHUP.
+func TestStopSignalsShutDownCleanly(t *testing.T) {
+	if os.Getenv("CHORUS_TEST_SIGNAL_ENTRY") == "1" {
+		os.Args = os.Args[2:]
+		os.Exit(entry())
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX signals cannot be sent to a child process on Windows")
+	}
+	for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGHUP} {
+		t.Run(sig.String(), func(t *testing.T) {
+			t.Setenv("CHORUS_TEST_SIGNAL_ENTRY", "1")
+			t.Setenv("CHORUS_CONFIG_DIR", t.TempDir())
+			t.Setenv("GORACE", "atexit_sleep_ms=0")
+			cmd := exec.Command(os.Args[0], "-test.run=^TestStopSignalsShutDownCleanly$", "--", "ui", "--no-open", "--port", "0", "--base-dir", t.TempDir())
+			out, err := cmd.StdoutPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			sc := bufio.NewScanner(out)
+			for sc.Scan() && !strings.Contains(sc.Text(), "Press Ctrl+C") {
+			}
+			if err := cmd.Process.Signal(sig); err != nil {
+				t.Fatal(err)
+			}
+			var rest []string
+			for sc.Scan() {
+				rest = append(rest, sc.Text())
+			}
+			_ = cmd.Wait()
+			if code := cmd.ProcessState.ExitCode(); code != 0 || !strings.Contains(strings.Join(rest, "\n"), "Chorus stopped.") {
+				t.Fatalf("%s: exit %d, output %q", sig, code, rest)
+			}
+		})
 	}
 }

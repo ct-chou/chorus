@@ -100,6 +100,17 @@ type webServer struct {
 	mu   sync.RWMutex
 	jobs map[string]*webJob
 	wg   sync.WaitGroup
+
+	// quit is closed once when the browser asks Chorus to stop.
+	quit     chan struct{}
+	quitOnce sync.Once
+
+	// console opens Chorus's own terminal window for an assistant's sign-in.
+	console     func() (*os.File, *os.File, error)
+	loginMu     sync.Mutex
+	logins      map[string]string // "running", "done", "failed" or "cancelled"; absent means idle
+	loginActive bool
+	loginCancel context.CancelFunc
 }
 
 func newWebServer(ctx context.Context, base, cwd string, timeout, port int) (*webServer, error) {
@@ -119,10 +130,38 @@ func newWebServer(ctx context.Context, base, cwd string, timeout, port int) (*we
 		port:           port,
 		serverCtx:      ctx,
 		jobs:           map[string]*webJob{},
+		quit:           make(chan struct{}),
+		console:        console,
+		logins:         map[string]string{},
 	}, nil
 }
 
+func (s *webServer) requestQuit() { s.quitOnce.Do(func() { close(s.quit) }) }
+
+func (s *webServer) handleQuit(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"stopping": true})
+	if f, ok := w.(http.Flusher); ok {
+		f.Flush()
+	}
+	s.requestQuit()
+}
+
+// cookieName is per port: browsers share cookies across ports on one host.
+func (s *webServer) cookieName() string { return fmt.Sprintf("chorus_token_%d", s.port) }
+
 func (a *App) serveUI(ctx context.Context, o Options) error {
+	if url, ok := runningUI(o.Base); ok {
+		a.say("Chorus is already running. Opening it in your browser:")
+		a.say("  %s", url)
+		if !o.NoOpen {
+			openBrowser(url)
+		}
+		return nil
+	}
 	cwd, err := os.Getwd()
 	if err != nil {
 		return err
@@ -146,6 +185,10 @@ func (a *App) serveUI(ctx context.Context, o Options) error {
 	}
 
 	url := fmt.Sprintf("http://127.0.0.1:%d/?token=%s", port, ws.token)
+	// Best effort: without the file a second launch just starts its own copy.
+	if saveJSON(uiInstanceFile(ws.base), uiInstance{PID: os.Getpid(), Port: port, Token: ws.token}) == nil {
+		defer removeUIInstance(ws.base, ws.token)
+	}
 	a.say("Chorus local UI running at:")
 	a.say("  %s", url)
 	a.say("Press Ctrl+C to stop.")
@@ -163,17 +206,19 @@ func (a *App) serveUI(ctx context.Context, o Options) error {
 
 	select {
 	case <-ctx.Done():
-		cancelAll()
-		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = httpSrv.Shutdown(shutCtx)
-		ws.wg.Wait()
-		return nil
+	case <-ws.quit:
 	case err := <-errCh:
 		cancelAll()
 		ws.wg.Wait()
 		return err
 	}
+	cancelAll()
+	shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = httpSrv.Shutdown(shutCtx)
+	ws.wg.Wait()
+	a.say("Chorus stopped.")
+	return nil
 }
 
 func openBrowser(url string) {
@@ -200,6 +245,8 @@ func (s *webServer) handler() http.Handler {
 	mux.HandleFunc("/api/config", s.withAuth(s.handleConfig))
 	mux.HandleFunc("/api/ask", s.withAuth(s.handleAsk))
 	mux.HandleFunc("/api/runs/", s.withAuth(s.handleRuns))
+	mux.HandleFunc("/api/quit", s.withAuth(s.handleQuit))
+	mux.HandleFunc("/api/login/", s.withAuth(s.handleLogin))
 	return s.withHostCheck(mux)
 }
 
@@ -265,7 +312,7 @@ func (s *webServer) handleIndex(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		http.SetCookie(w, &http.Cookie{
-			Name:     "chorus_token",
+			Name:     s.cookieName(),
 			Value:    s.token,
 			Path:     "/",
 			HttpOnly: true,
@@ -274,7 +321,7 @@ func (s *webServer) handleIndex(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}
-	c, err := r.Cookie("chorus_token")
+	c, err := r.Cookie(s.cookieName())
 	if err != nil || !s.tokenMatches(c.Value) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusForbidden)
@@ -325,6 +372,13 @@ func (s *webServer) handleState(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.RUnlock()
 
+	s.loginMu.Lock()
+	logins := make(map[string]string, len(s.logins))
+	for k, v := range s.logins {
+		logins[k] = v
+	}
+	s.loginMu.Unlock()
+
 	items := make([]runListItem, 0, len(runs))
 	for _, run := range runs {
 		q := strings.Join(strings.Fields(run.Question), " ")
@@ -346,15 +400,87 @@ func (s *webServer) handleState(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"version":     version,
-		"cwd":         s.cwd,
-		"baseDir":     s.base,
-		"timeout":     s.defaultTimeout,
-		"allAgents":   names,
-		"config":      cfg,
-		"configError": cfgErrMsg,
-		"runs":        items,
+		"version":      version,
+		"cwd":          s.cwd,
+		"baseDir":      s.base,
+		"timeout":      s.defaultTimeout,
+		"allAgents":    names,
+		"config":       cfg,
+		"configError":  cfgErrMsg,
+		"runs":         items,
+		"logins":       logins,
+		"installLinks": installLinks,
 	})
+}
+
+// handleLogin runs an assistant's own sign-in in Chorus's terminal window, one
+// at a time. The browser polls /api/state for the result.
+func (s *webServer) handleLogin(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost && r.Method != http.MethodDelete {
+		writeJSONError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	name := strings.TrimPrefix(r.URL.Path, "/api/login/")
+	if !validAgent(name) {
+		writeJSONError(w, http.StatusBadRequest, "Unknown assistant.")
+		return
+	}
+	if r.Method == http.MethodDelete {
+		s.loginMu.Lock()
+		cancel := s.loginCancel
+		running := s.logins[name] == "running" && cancel != nil
+		s.loginMu.Unlock()
+		if running {
+			cancel()
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"cancelled": running})
+		return
+	}
+	cmd, err := agentCommand(name, loginArgs(name, false)...)
+	if err != nil {
+		writeJSONError(w, http.StatusNotFound, err.Error()+". Use the Install link in Settings.")
+		return
+	}
+	s.loginMu.Lock()
+	defer s.loginMu.Unlock()
+	if s.loginActive {
+		writeJSONError(w, http.StatusConflict, "Finish the current sign-in first.")
+		return
+	}
+	in, out, err := s.console()
+	if err != nil {
+		writeJSONError(w, http.StatusConflict, fmt.Sprintf("Chorus has no terminal window to sign in with. Run chorus login %s in a terminal.", name))
+		return
+	}
+	loginCtx, cancel := context.WithCancel(s.serverCtx)
+	s.logins[name] = "running"
+	s.loginActive = true
+	s.loginCancel = cancel
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		defer cancel()
+		fmt.Fprintf(out, "\nSigning in to %s. Follow the steps in your browser; if it asks for a code, type it here.\n", name)
+		_ = runAttached(loginCtx, cmd, in, out)
+		in.Close()
+		if out != in {
+			out.Close()
+		}
+		result := "failed"
+		switch {
+		case s.serverCtx.Err() != nil:
+		case loginCtx.Err() != nil:
+			result = "cancelled"
+		case health(s.serverCtx, name).State == "Ready":
+			result = "done"
+		}
+		s.loginMu.Lock()
+		s.logins[name] = result
+		s.loginActive = false
+		s.loginCancel = nil
+		s.loginMu.Unlock()
+	}()
+	writeJSON(w, http.StatusAccepted, map[string]any{"login": "running"})
 }
 
 func (s *webServer) handleHealth(w http.ResponseWriter, r *http.Request) {
@@ -1084,4 +1210,55 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 func writeJSONError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"error": msg})
+}
+
+// uiInstanceFile records the running copy's address so a second launch can
+// open it instead of starting another server on the same saved questions. It
+// holds the session token, so saveJSON keeps it readable only by the user.
+func uiInstanceFile(base string) string { return filepath.Join(base, ".chorus-ui.json") }
+
+type uiInstance struct {
+	PID   int    `json:"pid"`
+	Port  int    `json:"port"`
+	Token string `json:"token"`
+}
+
+func readUIInstance(base string) (uiInstance, bool) {
+	var inst uiInstance
+	b, err := os.ReadFile(uiInstanceFile(base))
+	if err != nil || json.Unmarshal(b, &inst) != nil || inst.Port <= 0 || inst.Token == "" {
+		return inst, false
+	}
+	return inst, true
+}
+
+// runningUI returns the address of a copy of Chorus that is still serving this
+// folder. A file left by a copy that crashed fails the check and is ignored.
+func runningUI(base string) (string, bool) {
+	inst, ok := readUIInstance(base)
+	if !ok {
+		return "", false
+	}
+	addr := fmt.Sprintf("http://127.0.0.1:%d", inst.Port)
+	req, err := http.NewRequest(http.MethodGet, addr+"/api/state", nil)
+	if err != nil {
+		return "", false
+	}
+	req.Header.Set("X-Chorus-Token", inst.Token)
+	resp, err := (&http.Client{Timeout: 2 * time.Second}).Do(req)
+	if err != nil {
+		return "", false
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", false
+	}
+	return fmt.Sprintf("%s/?token=%s", addr, inst.Token), true
+}
+
+// removeUIInstance deletes the file only if it still describes this copy.
+func removeUIInstance(base, token string) {
+	if inst, ok := readUIInstance(base); ok && inst.Token == token {
+		_ = os.Remove(uiInstanceFile(base))
+	}
 }
