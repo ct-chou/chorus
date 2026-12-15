@@ -16,15 +16,15 @@ installed and signed in. Available assistants can still answer if one is missing
 
 | Computer | Archive suffix | Run setup |
 | --- | --- | --- |
-| Windows Intel/AMD | `windows-amd64.zip` | `.\chorus.exe setup` |
-| Windows ARM | `windows-arm64.zip` | `.\chorus.exe setup` |
-| Linux Intel/AMD | `linux-amd64.zip` | `./chorus setup` |
-| Linux ARM | `linux-arm64.zip` | `./chorus setup` |
-| Mac with Apple silicon | `darwin-arm64.zip` | `./chorus setup` |
-| Mac with Intel | `darwin-amd64.zip` | `./chorus setup` |
+| Windows x64 (Intel/AMD) | `windows-x64.zip` | `.\chorus.exe setup` |
+| Windows Arm64 | `windows-arm64.zip` | `.\chorus.exe setup` |
+| Linux x64 (Intel/AMD) | `linux-x64.zip` | `./chorus setup` |
+| Linux Arm64 | `linux-arm64.zip` | `./chorus setup` |
+| Mac with Apple silicon | `macos-arm64.zip` | `./chorus setup` |
+| Mac with Intel | `macos-x64.zip` | `./chorus setup` |
 
 On Linux/macOS, run `chmod +x chorus` if your archive extractor did not preserve
-executable permissions. `darwin` is the platform name used for macOS releases.
+executable permissions.
 
 For convenient access from any folder, run `./chorus install` (Windows:
 `.\chorus.exe install`). This copies Chorus to `~/.local/bin`, or
@@ -197,7 +197,7 @@ neither is required to run the executable. There are no external Go dependencies
 go test ./...
 go vet ./...
 go build -o chorus .
-python3 scripts/build.py 0.2.0
+python3 scripts/build.py 0.2.1
 ```
 
 `scripts/build.py` produces six ZIP archives and `dist/SHA256SUMS` without CGO.

@@ -12,14 +12,14 @@ import sys
 import zipfile
 
 root = Path(__file__).resolve().parent.parent
-version = sys.argv[1] if len(sys.argv) > 1 else "0.2.0"
+version = sys.argv[1] if len(sys.argv) > 1 else "0.2.1"
 go = os.environ.get("GO", "go")
 dist = root / "dist"
 dist.mkdir(exist_ok=True)
 checksums = []
-for system in ("linux", "darwin", "windows"):
-    for arch in ("amd64", "arm64"):
-        label = f"chorus-{version}-{system}-{arch}"
+for system, platform in (("linux", "linux"), ("darwin", "macos"), ("windows", "windows")):
+    for arch, cpu in (("amd64", "x64"), ("arm64", "arm64")):
+        label = f"chorus-{version}-{platform}-{cpu}"
         folder = dist / label
         folder.mkdir(exist_ok=True)
         binary = folder / ("chorus.exe" if system == "windows" else "chorus")
