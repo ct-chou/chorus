@@ -42,6 +42,12 @@ func fakeAgent(name string) int {
 		return 0
 	}
 	if login {
+		if os.Getenv("CHORUS_TEST_LOGIN_FAIL") == name {
+			return 1
+		}
+		if os.Getenv("CHORUS_TEST_SLEEP") == name {
+			time.Sleep(30 * time.Second)
+		}
 		_ = write(filepath.Join(dir, name+".login"), "signed in")
 		return 0
 	}

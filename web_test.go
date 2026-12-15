@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -559,5 +560,171 @@ func TestServeUIQuitExits(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(rest, "\n"), "Chorus stopped.") {
 		t.Fatalf("missing stop message: %q", rest)
+	}
+}
+
+// newLoginTestServer is newTestWebServer with the server context's cancel
+// exposed and a console that writes to one file the test can read.
+func newLoginTestServer(t *testing.T) (*webServer, *httptest.Server, context.CancelFunc, string) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	ws, err := newWebServer(ctx, filepath.Join(t.TempDir(), "runs"), t.TempDir(), 10, 0)
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	consolePath := filepath.Join(t.TempDir(), "console")
+	ws.console = func() (*os.File, *os.File, error) {
+		in, err := os.Open(os.DevNull)
+		if err != nil {
+			return nil, nil, err
+		}
+		out, err := os.OpenFile(consolePath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+		if err != nil {
+			in.Close()
+			return nil, nil, err
+		}
+		return in, out, nil
+	}
+	ts := httptest.NewServer(ws.handler())
+	t.Cleanup(func() {
+		cancel()
+		ts.Close()
+		ws.wg.Wait()
+	})
+	return ws, ts, cancel, consolePath
+}
+
+func loginState(t *testing.T, ts *httptest.Server, token string) (map[string]any, map[string]any) {
+	t.Helper()
+	resp := apiReq(t, ts, token, "GET", "/api/state", nil)
+	defer resp.Body.Close()
+	var out struct {
+		Logins       map[string]any `json:"logins"`
+		InstallLinks map[string]any `json:"installLinks"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatal(err)
+	}
+	return out.Logins, out.InstallLinks
+}
+
+func waitLogin(t *testing.T, ts *httptest.Server, token, name string) string {
+	t.Helper()
+	deadline := time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline) {
+		logins, _ := loginState(t, ts, token)
+		if st, _ := logins[name].(string); st != "" && st != "running" {
+			return st
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("sign-in for %s never finished", name)
+	return ""
+}
+
+func postStatus(t *testing.T, ts *httptest.Server, token, method, path string) (int, string) {
+	t.Helper()
+	resp := apiReq(t, ts, token, method, path, nil)
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(b)
+}
+
+func TestWebLogin(t *testing.T) {
+	capture := helpers(t)
+	t.Setenv("CHORUS_TEST_EXPIRED", "claude")
+	ws, ts, _, consolePath := newLoginTestServer(t)
+
+	if code, _ := postStatus(t, ts, "", "POST", "/api/login/claude"); code != http.StatusUnauthorized {
+		t.Fatalf("no token: %d", code)
+	}
+	if code, _ := postStatus(t, ts, ws.token, "GET", "/api/login/claude"); code != http.StatusMethodNotAllowed {
+		t.Fatalf("GET: %d", code)
+	}
+	if code, _ := postStatus(t, ts, ws.token, "POST", "/api/login/bogus"); code != http.StatusBadRequest {
+		t.Fatalf("unknown assistant: %d", code)
+	}
+
+	working := ws.console
+	ws.console = func() (*os.File, *os.File, error) { return nil, nil, os.ErrNotExist }
+	if code, body := postStatus(t, ts, ws.token, "POST", "/api/login/claude"); code != http.StatusConflict || !strings.Contains(body, "chorus login claude") {
+		t.Fatalf("no console: %d %s", code, body)
+	}
+	ws.console = working
+
+	if code, body := postStatus(t, ts, ws.token, "POST", "/api/login/claude"); code != http.StatusAccepted {
+		t.Fatalf("start: %d %s", code, body)
+	}
+	if st := waitLogin(t, ts, ws.token, "claude"); st != "done" {
+		t.Fatalf("claude sign-in ended %q", st)
+	}
+	if !strings.Contains(read(consolePath), "Signing in to claude.") {
+		t.Fatalf("console line missing: %q", read(consolePath))
+	}
+	if read(filepath.Join(capture, "claude.login")) != "signed in" {
+		t.Fatal("the assistant's own login did not run")
+	}
+
+	t.Setenv("CHORUS_TEST_EXPIRED", "codex")
+	t.Setenv("CHORUS_TEST_LOGIN_FAIL", "codex")
+	if code, body := postStatus(t, ts, ws.token, "POST", "/api/login/codex"); code != http.StatusAccepted {
+		t.Fatalf("start codex: %d %s", code, body)
+	}
+	if st := waitLogin(t, ts, ws.token, "codex"); st != "failed" {
+		t.Fatalf("codex sign-in ended %q", st)
+	}
+
+	agy, err := exec.LookPath("agy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(agy); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", filepath.Dir(agy)) // hide any real agy on this machine
+	if code, body := postStatus(t, ts, ws.token, "POST", "/api/login/agy"); code != http.StatusNotFound || !strings.Contains(body, "Install") {
+		t.Fatalf("missing agy: %d %s", code, body)
+	}
+
+	_, links := loginState(t, ts, ws.token)
+	if links["claude"] != "https://code.claude.com/docs/en/setup" || links["codex"] != "https://developers.openai.com/codex/cli/" || links["agy"] != nil {
+		t.Fatalf("install links: %v", links)
+	}
+}
+
+func TestWebLoginBusy(t *testing.T) {
+	helpers(t)
+	t.Setenv("CHORUS_TEST_SLEEP", "claude")
+	ws, ts, _, _ := newLoginTestServer(t)
+	if code, body := postStatus(t, ts, ws.token, "POST", "/api/login/claude"); code != http.StatusAccepted {
+		t.Fatalf("first: %d %s", code, body)
+	}
+	if code, body := postStatus(t, ts, ws.token, "POST", "/api/login/codex"); code != http.StatusConflict || !strings.Contains(body, "Finish the current sign-in first.") {
+		t.Fatalf("second: %d %s", code, body)
+	}
+}
+
+func TestWebQuitStopsRunningLogin(t *testing.T) {
+	helpers(t)
+	t.Setenv("CHORUS_TEST_SLEEP", "claude")
+	ws, ts, cancel, _ := newLoginTestServer(t)
+	if code, body := postStatus(t, ts, ws.token, "POST", "/api/login/claude"); code != http.StatusAccepted {
+		t.Fatalf("start: %d %s", code, body)
+	}
+	time.Sleep(200 * time.Millisecond) // let the sleeping login start
+	cancel()                           // what serveUI does on quit
+	stopped := make(chan struct{})
+	go func() { ws.wg.Wait(); close(stopped) }()
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("shutdown hung on a running sign-in")
+	}
+	ws.loginMu.Lock()
+	st := ws.logins["claude"]
+	ws.loginMu.Unlock()
+	if st != "failed" {
+		t.Fatalf("interrupted sign-in recorded %q", st)
 	}
 }

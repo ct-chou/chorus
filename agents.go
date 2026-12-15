@@ -180,3 +180,32 @@ func authFailure(text string) bool {
 	}
 	return false
 }
+
+// installLinks are the official install pages shown in the browser UI. agy has
+// no public page.
+var installLinks = map[string]string{
+	"claude": "https://code.claude.com/docs/en/setup",
+	"codex":  "https://developers.openai.com/codex/cli/",
+}
+
+// runAttached runs an interactive command on the given console. It is not
+// isolated: sign-in needs the foreground terminal. On cancellation only the
+// command itself is killed; killTree would signal Chorus's own process group.
+func runAttached(ctx context.Context, cmd *exec.Cmd, in, out *os.File) error {
+	cmd.Stdin = in
+	cmd.Stdout = out
+	cmd.Stderr = out
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		_ = cmd.Process.Kill()
+		<-done
+		return ctx.Err()
+	}
+}

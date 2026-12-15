@@ -104,6 +104,12 @@ type webServer struct {
 	// quit is closed once when the browser asks Chorus to stop.
 	quit     chan struct{}
 	quitOnce sync.Once
+
+	// console opens Chorus's own terminal window for an assistant's sign-in.
+	console     func() (*os.File, *os.File, error)
+	loginMu     sync.Mutex
+	logins      map[string]string // "running", "done" or "failed"; absent means idle
+	loginActive bool
 }
 
 func newWebServer(ctx context.Context, base, cwd string, timeout, port int) (*webServer, error) {
@@ -124,6 +130,8 @@ func newWebServer(ctx context.Context, base, cwd string, timeout, port int) (*we
 		serverCtx:      ctx,
 		jobs:           map[string]*webJob{},
 		quit:           make(chan struct{}),
+		console:        console,
+		logins:         map[string]string{},
 	}, nil
 }
 
@@ -222,6 +230,7 @@ func (s *webServer) handler() http.Handler {
 	mux.HandleFunc("/api/ask", s.withAuth(s.handleAsk))
 	mux.HandleFunc("/api/runs/", s.withAuth(s.handleRuns))
 	mux.HandleFunc("/api/quit", s.withAuth(s.handleQuit))
+	mux.HandleFunc("/api/login/", s.withAuth(s.handleLogin))
 	return s.withHostCheck(mux)
 }
 
@@ -347,6 +356,13 @@ func (s *webServer) handleState(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.RUnlock()
 
+	s.loginMu.Lock()
+	logins := make(map[string]string, len(s.logins))
+	for k, v := range s.logins {
+		logins[k] = v
+	}
+	s.loginMu.Unlock()
+
 	items := make([]runListItem, 0, len(runs))
 	for _, run := range runs {
 		q := strings.Join(strings.Fields(run.Question), " ")
@@ -368,15 +384,68 @@ func (s *webServer) handleState(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"version":     version,
-		"cwd":         s.cwd,
-		"baseDir":     s.base,
-		"timeout":     s.defaultTimeout,
-		"allAgents":   names,
-		"config":      cfg,
-		"configError": cfgErrMsg,
-		"runs":        items,
+		"version":      version,
+		"cwd":          s.cwd,
+		"baseDir":      s.base,
+		"timeout":      s.defaultTimeout,
+		"allAgents":    names,
+		"config":       cfg,
+		"configError":  cfgErrMsg,
+		"runs":         items,
+		"logins":       logins,
+		"installLinks": installLinks,
 	})
+}
+
+// handleLogin runs an assistant's own sign-in in Chorus's terminal window, one
+// at a time. The browser polls /api/state for the result.
+func (s *webServer) handleLogin(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	name := strings.TrimPrefix(r.URL.Path, "/api/login/")
+	if !validAgent(name) {
+		writeJSONError(w, http.StatusBadRequest, "Unknown assistant.")
+		return
+	}
+	cmd, err := agentCommand(name, loginArgs(name, false)...)
+	if err != nil {
+		writeJSONError(w, http.StatusNotFound, err.Error()+". Use the Install link in Settings.")
+		return
+	}
+	s.loginMu.Lock()
+	defer s.loginMu.Unlock()
+	if s.loginActive {
+		writeJSONError(w, http.StatusConflict, "Finish the current sign-in first.")
+		return
+	}
+	in, out, err := s.console()
+	if err != nil {
+		writeJSONError(w, http.StatusConflict, fmt.Sprintf("Chorus has no terminal window to sign in with. Run chorus login %s in a terminal.", name))
+		return
+	}
+	s.logins[name] = "running"
+	s.loginActive = true
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		fmt.Fprintf(out, "\nSigning in to %s. Follow the steps in your browser; if it asks for a code, type it here.\n", name)
+		_ = runAttached(s.serverCtx, cmd, in, out)
+		in.Close()
+		if out != in {
+			out.Close()
+		}
+		result := "failed"
+		if s.serverCtx.Err() == nil && health(s.serverCtx, name).State == "Ready" {
+			result = "done"
+		}
+		s.loginMu.Lock()
+		s.logins[name] = result
+		s.loginActive = false
+		s.loginMu.Unlock()
+	}()
+	writeJSON(w, http.StatusAccepted, map[string]any{"login": "running"})
 }
 
 func (s *webServer) handleHealth(w http.ResponseWriter, r *http.Request) {
