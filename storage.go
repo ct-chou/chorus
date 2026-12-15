@@ -5,13 +5,15 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 )
 
 type Config struct {
-	Host string `json:"host"`
+	Enabled []string `json:"enabled"`
+	Host    string   `json:"host"`
 }
 type Result struct {
 	Agent  string `json:"agent"`
@@ -21,15 +23,16 @@ type Result struct {
 	Errors bool   `json:"diagnostics"`
 }
 type Run struct {
-	ID        string            `json:"id"`
-	Created   time.Time         `json:"created"`
-	Question  string            `json:"question"`
-	Mode      string            `json:"mode"`
-	Host      string            `json:"host"`
-	Workspace string            `json:"workspace"`
-	Timeout   int               `json:"timeout_seconds"`
-	Results   map[string]Result `json:"results"`
-	Dir       string            `json:"-"`
+	Assistants []string          `json:"assistants,omitempty"`
+	ID         string            `json:"id"`
+	Created    time.Time         `json:"created"`
+	Question   string            `json:"question"`
+	Mode       string            `json:"mode"`
+	Host       string            `json:"host"`
+	Workspace  string            `json:"workspace"`
+	Timeout    int               `json:"timeout_seconds"`
+	Results    map[string]Result `json:"results"`
+	Dir        string            `json:"-"`
 }
 
 func baseDir() string {
@@ -65,8 +68,12 @@ func readConfig() Config {
 	if err == nil {
 		_ = json.Unmarshal(b, &c)
 	}
-	if !validAgent(c.Host) {
-		c.Host = "agy"
+	c.Enabled = selected(c.Enabled)
+	if len(c.Enabled) == 0 {
+		c.Enabled = names
+	}
+	if !slices.Contains(c.Enabled, c.Host) {
+		c.Host = c.Enabled[0]
 	}
 	return c
 }
@@ -198,4 +205,18 @@ func workspace(r *Run) error {
 	}
 	r.Workspace = d
 	return nil
+}
+
+// Legacy settings and discussions included every assistant.
+func selected(list []string) []string {
+	if len(list) == 0 {
+		return names
+	}
+	var result []string
+	for _, n := range names {
+		if slices.Contains(list, n) {
+			result = append(result, n)
+		}
+	}
+	return result
 }

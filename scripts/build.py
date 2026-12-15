@@ -30,7 +30,12 @@ for system in ("linux", "darwin", "windows"):
         archive = dist / f"{label}.zip"
         with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
             z.write(binary, binary.name)
+            z.write(root / "GUIDE.md", "GUIDE.md")
             z.write(root / "README.md", "README.md")
+        with zipfile.ZipFile(archive) as z:
+            for doc in ("README.md", "GUIDE.md"):
+                if z.read(doc) != (root / doc).read_bytes():
+                    raise ValueError(f"{archive.name} contains outdated {doc}")
         checksums.append(f"{hashlib.sha256(archive.read_bytes()).hexdigest()}  {archive.name}")
         print(archive.name, flush=True)
 (dist / "SHA256SUMS").write_text("\n".join(checksums) + "\n")

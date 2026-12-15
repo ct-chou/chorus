@@ -30,6 +30,7 @@ func fakeAgent(name string) int {
 	dir := os.Getenv("CHORUS_TEST_CAPTURE")
 	args := os.Args[1:]
 	joined := strings.Join(args, " ")
+	_ = write(filepath.Join(dir, name+".invoked"), "yes")
 	login := strings.Contains(joined, "login") && !strings.Contains(joined, "status")
 	if strings.Contains(joined, "status") {
 		if os.Getenv("CHORUS_TEST_EXPIRED") == name {
@@ -318,7 +319,7 @@ func TestSetupAndHistory(t *testing.T) {
 	helpers(t)
 	var out bytes.Buffer
 	a := &App{output: &out}
-	fakeConsole(t, a, "codex\n")
+	fakeConsole(t, a, "\n\n\ncodex\n")
 	if err := a.setup(context.Background(), Options{Host: "agy"}); err != nil {
 		t.Fatal(err)
 	}
@@ -434,5 +435,99 @@ func TestMissingAssistantRetainsOtherAnswers(t *testing.T) {
 	}
 	if r.Results["agy"].Code != 127 || r.Results["claude"].Code != 0 || r.Results["codex"].Code != 0 {
 		t.Fatal(r.Results)
+	}
+}
+
+func TestHelpAndQuickstart(t *testing.T) {
+	if os.Getenv("CHORUS_TEST_ENTRY") == "1" {
+		os.Args = os.Args[2:]
+		os.Exit(entry())
+	}
+	t.Setenv("CHORUS_TEST_ENTRY", "1")
+	t.Setenv("CHORUS_CONFIG_DIR", t.TempDir())
+	t.Setenv("GORACE", "atexit_sleep_ms=0")
+	for _, tc := range []struct {
+		args string
+		want string
+		code int
+	}{
+		{"help", usage, 0}, {"--help", usage, 0}, {"-h", usage, 0},
+		{"quickstart", quickStart, 0}, {"quickstart --help", usage, 0},
+		{"quickstart --version", "Chorus " + version + "\n", 0},
+		{"help --version", "Chorus " + version + "\n", 0},
+		{"help foo", "Chorus: help does not accept positional arguments\n", 2},
+		{"help foo bar", "Chorus: help does not accept positional arguments\n", 2},
+		{"quickstart foo", "Chorus: quickstart does not accept positional arguments\n", 2},
+	} {
+		t.Run(tc.args, func(t *testing.T) {
+			args := append([]string{"-test.run=^TestHelpAndQuickstart$", "--"}, strings.Fields(tc.args)...)
+			cmd := exec.Command(os.Args[0], args...)
+			out, err := cmd.CombinedOutput()
+			if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != tc.code || string(out) != tc.want {
+				t.Fatalf("unexpected exit or output (%v): %q", err, out)
+			}
+		})
+	}
+	for _, word := range []string{"help", "quickstart"} {
+		o, err := parse([]string{"ask", word})
+		if err != nil || o.Command != "ask" || len(o.Args) != 1 || o.Args[0] != word {
+			t.Fatal(o, err)
+		}
+	}
+}
+
+func TestAssistantSelection(t *testing.T) {
+	capture := helpers(t)
+	ctx := context.Background()
+	setup := func(input string) error {
+		a := &App{output: io.Discard}
+		fakeConsole(t, a, input)
+		return a.setup(ctx, Options{Host: readConfig().Host})
+	}
+	if err := setup("n\ny\nn\n"); err != nil {
+		t.Fatal(err)
+	}
+	if c := readConfig(); c.Host != "codex" || strings.Join(c.Enabled, ",") != "codex" {
+		t.Fatal(c)
+	}
+	if _, err := parse([]string{"--host", "agy", "q"}); err == nil {
+		t.Fatal("disabled host accepted")
+	}
+	if err := setup("\n\n\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := setup("n\nn\nn\n"); err == nil {
+		t.Fatal("empty selection accepted")
+	}
+	a := &App{output: io.Discard}
+	if err := a.run(ctx, Options{Command: "doctor"}); err != nil {
+		t.Fatal(err)
+	}
+	base := t.TempDir()
+	t.Setenv("CHORUS_TEST_FAIL", "codex")
+	if err := a.ask(ctx, Options{Base: base, Mode: "general", Host: "codex", Args: []string{"question"}, NoInteractive: true}); err != nil {
+		t.Fatal(err)
+	}
+	r, err := findRun(base, "latest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(r.Workspace)
+	if len(r.Results) != 1 || r.Results["codex"].Code != 7 {
+		t.Fatal(r.Results)
+	}
+	for _, n := range []string{"agy", "claude"} {
+		if size(filepath.Join(capture, n+".invoked")) != 0 || strings.Contains(seedPrompt(r), n+".md") {
+			t.Fatalf("disabled %s included", n)
+		}
+	}
+	if err := setup("y\nn\nn\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.run(ctx, Options{Command: "retry", Base: base, NoInteractive: true, Host: "claude"}); err != nil {
+		t.Fatal(err)
+	}
+	if size(filepath.Join(capture, "claude.calls")) != 0 || strings.Count(read(filepath.Join(capture, "codex.calls")), "\n") != 1 {
+		t.Fatal("retry changed the original recipients")
 	}
 }

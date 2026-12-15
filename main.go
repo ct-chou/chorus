@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -18,11 +19,13 @@ import (
 
 var version = "dev"
 
-const usage = `Chorus — three perspectives, one conversation.
+const usage = `Chorus — your assistants, one conversation.
 
+  chorus quickstart                 Show the first steps and an example
+  chorus help                       List commands and options
   chorus "Your question"             Ask in plain language, then discuss
   chorus                            Enter a multiline question; finish with a dot
-  chorus setup                      Check installation, sign in, choose a host
+  chorus setup                      Choose assistants, sign in, choose a host
   chorus doctor                     Check each assistant without sending a question
   chorus login claude|codex|agy      Sign in through the assistant's own CLI
   chorus history                    Browse saved questions and dates
@@ -30,7 +33,7 @@ const usage = `Chorus — three perspectives, one conversation.
   chorus retry [ID|latest]           Retry only failed/missing answers, then discuss
   chorus install                    Copy this executable into your user bin folder
 
-Options (before or after a command):
+Options (after the command, before or after your question)
   --mode general|project   General is default; project uses the current folder
   --host agy|claude|codex   Assistant hosting the discussion (saved by setup)
   --timeout SECONDS        Per-answer timeout, default 120; 0 means no limit
@@ -47,6 +50,22 @@ Each assistant needs its own installed CLI and account. Chorus stores no tokens.
 No plan mode is forced. Personal agent defaults and sandbox restrictions apply.
 `
 
+const quickStart = `Chorus quick start
+
+1. Run chorus setup to choose your assistants, sign in,
+   and choose who hosts your chat. Each assistant needs its own CLI.
+2. Ask a question
+   chorus "How can I build a reading habit?"
+3. When the chat opens, ask a follow-up like "Which idea should I try first?"
+
+Run chorus doctor to check your connections. If Claude needs to sign in,
+run chorus login claude and then chorus retry to collect missing answers.
+Use chorus resume to discuss saved answers again or chorus help for all options.
+
+Running from an extracted folder? Use ./chorus on macOS or Linux and
+.\chorus.exe in Windows PowerShell in place of chorus.
+`
+
 type Options struct {
 	Command, Mode, Host, Base                     string
 	Timeout                                       int
@@ -58,7 +77,7 @@ func parse(args []string) (Options, error) {
 	o := Options{Command: "ask", Mode: "general", Host: readConfig().Host, Base: baseDir(), Timeout: 120}
 	if len(args) > 0 {
 		switch args[0] {
-		case "ask", "setup", "doctor", "login", "history", "resume", "retry", "install":
+		case "help", "quickstart", "ask", "setup", "doctor", "login", "history", "resume", "retry", "install":
 			o.Command = args[0]
 			args = args[1:]
 		}
@@ -113,17 +132,24 @@ func parse(args []string) (Options, error) {
 	if o.Mode != "general" && o.Mode != "project" {
 		return o, fmt.Errorf("mode must be general or project")
 	}
+	if o.HostSet && validAgent(o.Host) && !slices.Contains(readConfig().Enabled, o.Host) {
+		return o, fmt.Errorf("%s is disabled. Enable it with chorus setup", o.Host)
+	}
 	if !validAgent(o.Host) {
 		return o, fmt.Errorf("host must be agy, claude, or codex")
 	}
 	if o.Base == "" {
 		return o, fmt.Errorf("base directory cannot be empty")
 	}
-	if o.Command != "ask" && len(o.Args) > 1 {
-		return o, fmt.Errorf("%s accepts at most one argument", o.Command)
-	}
-	if (o.Command == "setup" || o.Command == "doctor" || o.Command == "history" || o.Command == "install") && len(o.Args) > 0 {
-		return o, fmt.Errorf("%s does not accept a question", o.Command)
+	switch o.Command {
+	case "help", "quickstart", "setup", "doctor", "history", "install":
+		if len(o.Args) > 0 {
+			return o, fmt.Errorf("%s does not accept positional arguments", o.Command)
+		}
+	case "login", "resume", "retry":
+		if len(o.Args) > 1 {
+			return o, fmt.Errorf("%s accepts at most one argument", o.Command)
+		}
 	}
 	return o, nil
 }
@@ -190,19 +216,27 @@ func entry() int {
 		fmt.Fprintln(os.Stderr, "Chorus:", err)
 		return 2
 	}
-	if o.Help {
+	switch {
+	case o.Help:
 		fmt.Print(usage)
-		return 0
-	}
-	if o.Version {
+	case o.Version:
 		fmt.Println("Chorus", version)
-		return 0
+	case o.Command == "help":
+		fmt.Print(usage)
+	case o.Command == "quickstart":
+		fmt.Print(quickStart)
+	default:
+		return runCommand(o)
 	}
+	return 0
+}
+
+func runCommand(o Options) int {
 	a := &App{output: os.Stdout}
 	defer a.close()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	err = a.run(ctx, o)
+	err := a.run(ctx, o)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "Chorus:", err)
 		if errors.Is(err, context.Canceled) {
@@ -219,7 +253,7 @@ func (a *App) run(ctx context.Context, o Options) error {
 	case "setup":
 		return a.setup(ctx, o)
 	case "doctor":
-		all := allHealth(ctx)
+		all := allHealth(ctx, readConfig().Enabled)
 		ready := 0
 		for _, h := range all {
 			a.say("%-8s %s", h.Name, h.State)
@@ -228,7 +262,7 @@ func (a *App) run(ctx context.Context, o Options) error {
 			}
 		}
 		a.say("Use chorus login NAME to reconnect, or chorus setup for installation guidance.")
-		if ready < len(names) {
+		if ready < len(all) {
 			return fmt.Errorf("some assistants need attention")
 		}
 		return nil
@@ -270,19 +304,23 @@ func (a *App) run(ctx context.Context, o Options) error {
 		if err = workspace(r); err != nil {
 			return err
 		}
-		if o.HostSet || !validAgent(r.Host) {
+		enabled := readConfig().Enabled
+		if o.HostSet || !slices.Contains(enabled, r.Host) {
 			r.Host = o.Host
 		}
 		if o.Command == "retry" {
 			var failed []string
-			for _, n := range names {
+			for _, n := range selected(r.Assistants) {
+				if !slices.Contains(enabled, n) {
+					continue
+				}
 				v, ok := r.Results[n]
 				if !ok || v.Code != 0 || v.Bytes == 0 {
 					failed = append(failed, n)
 				}
 			}
 			if len(failed) == 0 {
-				a.say("All three answers are already saved.")
+				a.say("No missing answers to retry among enabled assistants.")
 			} else {
 				r.Timeout = o.Timeout
 				if !o.NoInteractive {
@@ -326,17 +364,8 @@ func (a *App) login(ctx context.Context, name string, device bool) error {
 	return nil
 }
 func (a *App) reconnect(ctx context.Context, agents []string, device bool) {
-	ch := make(chan Health, len(agents))
-	for _, n := range agents {
-		go func(n string) { ch <- health(ctx, n) }(n)
-	}
-	by := map[string]Health{}
-	for range agents {
-		h := <-ch
-		by[h.Name] = h
-	}
-	for _, n := range agents {
-		h := by[n]
+	for _, h := range allHealth(ctx, agents) {
+		n := h.Name
 		if h.State != "Ready" {
 			a.say("%s: %s", n, h.State)
 			if h.State == "Sign-in needed" && a.yes("Sign in to "+n+" now?") {
@@ -357,7 +386,30 @@ func (a *App) setup(ctx context.Context, o Options) error {
 	a.say("Welcome to Chorus. Each assistant uses its own CLI and account.")
 	a.say("Chorus does not install third-party software or store your passwords.")
 	ready := map[string]bool{}
-	for _, h := range allHealth(ctx) {
+	current := readConfig().Enabled
+	var enabled []string
+	a.say("Choose who receives your questions. Press Enter to keep each setting.")
+	for _, n := range names {
+		on := slices.Contains(current, n)
+		hint := "y/N"
+		if on {
+			hint = "Y/n"
+		}
+		for {
+			reply := strings.ToLower(a.answer("Use " + n + "? [" + hint + "] "))
+			if reply == "" || reply == "y" || reply == "yes" || reply == "n" || reply == "no" {
+				if (reply == "" && on) || reply == "y" || reply == "yes" {
+					enabled = append(enabled, n)
+				}
+				break
+			}
+			a.say("Please enter y or n.")
+		}
+	}
+	if len(enabled) == 0 {
+		return fmt.Errorf("choose at least one assistant. Your settings have not changed")
+	}
+	for _, h := range allHealth(ctx, enabled) {
 		a.say("%-8s %s", h.Name, h.State)
 		switch h.State {
 		case "Ready":
@@ -381,17 +433,28 @@ func (a *App) setup(ctx context.Context, o Options) error {
 			}
 		}
 	}
-	chosen := a.answer("Who should host discussions? agy / claude / codex [" + o.Host + "]: ")
-	if chosen == "" {
-		chosen = o.Host
+	chosen := o.Host
+	if !slices.Contains(enabled, chosen) {
+		chosen = enabled[0]
 	}
-	if !validAgent(chosen) {
-		return fmt.Errorf("choose agy, claude, or codex; run chorus setup again")
+	if len(enabled) > 1 {
+		for {
+			reply := strings.ToLower(a.answer("Who should host discussions? " + strings.Join(enabled, " / ") + " [" + chosen + "]: "))
+			if reply == "" {
+				break
+			}
+			if slices.Contains(enabled, reply) {
+				chosen = reply
+				break
+			}
+			a.say("Choose one of the enabled assistants.")
+		}
 	}
-	if err := saveJSON(configFile(), Config{Host: chosen}); err != nil {
+	if err := saveJSON(configFile(), Config{Host: chosen, Enabled: enabled}); err != nil {
 		return err
 	}
-	if len(ready) == 3 {
+	a.say("Enabled assistants — %s. Chat host — %s.", strings.Join(enabled, ", "), chosen)
+	if len(ready) == len(enabled) {
 		a.say("You're ready. Try: chorus \"How can I build a reading habit?\"")
 	} else {
 		a.say("Preference saved. Install or sign in to the remaining assistants, then run chorus doctor. Available assistants can still answer.")
@@ -418,7 +481,7 @@ func (a *App) ask(ctx context.Context, o Options) error {
 			if err := a.openConsole(); err != nil {
 				return err
 			}
-			a.say("Welcome to Chorus — ask three assistants, then discuss their answers.")
+			a.say("Welcome to Chorus — ask your assistants, then discuss their answers.")
 			if _, err := os.Stat(configFile()); os.IsNotExist(err) {
 				if a.yes("Run first-time setup?") {
 					if err := a.setup(ctx, o); err != nil {
@@ -469,7 +532,8 @@ func (a *App) ask(ctx context.Context, o Options) error {
 	if err != nil {
 		return err
 	}
-	r := &Run{ID: id, Dir: dir, Created: now, Question: query, Mode: o.Mode, Host: o.Host, Timeout: o.Timeout, Results: map[string]Result{}}
+	enabled := readConfig().Enabled
+	r := &Run{Assistants: enabled, ID: id, Dir: dir, Created: now, Question: query, Mode: o.Mode, Host: o.Host, Timeout: o.Timeout, Results: map[string]Result{}}
 	if o.Mode == "project" {
 		r.Workspace = cwd
 	}
@@ -490,13 +554,13 @@ func (a *App) ask(ctx context.Context, o Options) error {
 	}
 	if !o.NoInteractive {
 		if a.openConsole() == nil {
-			a.reconnect(ctx, names, o.Device)
+			a.reconnect(ctx, enabled, o.Device)
 		}
 	}
 	if err = ctx.Err(); err != nil {
 		return err
 	}
-	if err = a.fanout(ctx, r, names); err != nil {
+	if err = a.fanout(ctx, r, enabled); err != nil {
 		return err
 	}
 	if err = ctx.Err(); err != nil {
@@ -504,7 +568,7 @@ func (a *App) ask(ctx context.Context, o Options) error {
 	}
 	// Recover an expired login after a failed request without re-querying successes.
 	if !o.NoInteractive && a.in != nil {
-		for _, n := range names {
+		for _, n := range enabled {
 			v := r.Results[n]
 			if v.State == "Sign-in needed" && a.yes(n+" needs sign-in. Reconnect and retry just this answer?") {
 				if err := a.login(ctx, n, o.Device); err != nil {
@@ -534,7 +598,7 @@ func (a *App) handoff(ctx context.Context, r *Run) error {
 		return err
 	}
 	preferred := r.Host
-	all := allHealth(ctx)
+	all := allHealth(ctx, readConfig().Enabled)
 	ready := map[string]bool{}
 	for _, h := range all {
 		ready[h.Name] = h.State == "Ready"
