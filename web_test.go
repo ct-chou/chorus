@@ -746,9 +746,65 @@ func TestIndexHasQuitAndSignIn(t *testing.T) {
 		"Answers are still arriving. Stop Chorus anyway? Saved answers stay in history and you can retry the rest later.",
 		"Follow the steps in your browser. If it asks for a code, look at the Chorus window.",
 		"Install agy from your Antigravity distribution.",
+		"data-cancel-login=", "method: 'DELETE'",
 	} {
 		if !strings.Contains(page, want) {
 			t.Errorf("page is missing %q", want)
 		}
+	}
+}
+
+// The npm Codex launcher runs the real CLI as a child. Stopping a sign-in must
+// reach that child, or it keeps the Windows console window open.
+func TestWebQuitStopsLoginBehindWrapper(t *testing.T) {
+	capture := helpers(t)
+	t.Setenv("CHORUS_TEST_LOGIN_CHILD", "codex")
+	ws, ts, cancel, _ := newLoginTestServer(t)
+	if code, body := postStatus(t, ts, ws.token, "POST", "/api/login/codex"); code != http.StatusAccepted {
+		t.Fatalf("start: %d %s", code, body)
+	}
+	beat := filepath.Join(capture, "codex.heartbeat")
+	deadline := time.Now().Add(5 * time.Second)
+	for read(beat) == "" {
+		if time.Now().After(deadline) {
+			t.Fatal("the wrapped sign-in never started")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	cancel()
+	stopped := make(chan struct{})
+	go func() { ws.wg.Wait(); close(stopped) }()
+	select {
+	case <-stopped:
+	case <-time.After(8 * time.Second):
+		t.Fatal("shutdown hung on a wrapped sign-in")
+	}
+	last := read(beat)
+	time.Sleep(600 * time.Millisecond)
+	if now := read(beat); now != last {
+		t.Fatalf("the real sign-in kept running after quit (%s -> %s)", last, now)
+	}
+}
+
+func TestWebCancelLogin(t *testing.T) {
+	helpers(t)
+	t.Setenv("CHORUS_TEST_SLEEP", "claude")
+	t.Setenv("CHORUS_TEST_EXPIRED", "claude")
+	ws, ts, _, _ := newLoginTestServer(t)
+	if code, body := postStatus(t, ts, ws.token, "DELETE", "/api/login/codex"); code != http.StatusOK || !strings.Contains(body, `"cancelled":false`) {
+		t.Fatalf("cancel with nothing running: %d %s", code, body)
+	}
+	if code, body := postStatus(t, ts, ws.token, "POST", "/api/login/claude"); code != http.StatusAccepted {
+		t.Fatalf("start: %d %s", code, body)
+	}
+	if code, body := postStatus(t, ts, ws.token, "DELETE", "/api/login/claude"); code != http.StatusOK || !strings.Contains(body, `"cancelled":true`) {
+		t.Fatalf("cancel: %d %s", code, body)
+	}
+	if st := waitLogin(t, ts, ws.token, "claude"); st != "cancelled" {
+		t.Fatalf("cancelled sign-in ended %q", st)
+	}
+	t.Setenv("CHORUS_TEST_SLEEP", "")
+	if code, body := postStatus(t, ts, ws.token, "POST", "/api/login/codex"); code != http.StatusAccepted {
+		t.Fatalf("a cancelled sign-in must not block the next one: %d %s", code, body)
 	}
 }

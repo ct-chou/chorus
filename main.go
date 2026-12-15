@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -275,7 +276,8 @@ func entry() int {
 func runCommand(o Options) int {
 	a := &App{output: os.Stdout}
 	defer a.close()
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	// Closing a Windows console sends SIGTERM; closing a macOS Terminal sends SIGHUP.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 	err := a.run(ctx, o)
 	if err != nil {

@@ -189,8 +189,8 @@ var installLinks = map[string]string{
 }
 
 // runAttached runs an interactive command on the given console. It is not
-// isolated: sign-in needs the foreground terminal. On cancellation only the
-// command itself is killed; killTree would signal Chorus's own process group.
+// isolated: sign-in needs the foreground terminal. On cancellation it asks the
+// command to stop and kills it if it has not exited after a short grace period.
 func runAttached(ctx context.Context, cmd *exec.Cmd, in, out *os.File) error {
 	cmd.Stdin = in
 	cmd.Stdout = out
@@ -204,8 +204,13 @@ func runAttached(ctx context.Context, cmd *exec.Cmd, in, out *os.File) error {
 	case err := <-done:
 		return err
 	case <-ctx.Done():
-		_ = cmd.Process.Kill()
-		<-done
+		interruptAttached(cmd)
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			_ = cmd.Process.Kill()
+			<-done
+		}
 		return ctx.Err()
 	}
 }

@@ -141,8 +141,9 @@ with no question still errors "provide a question or pipe one into Chorus".
   Windows window does not vanish before the error can be read. `chorus ui`
   keeps exiting immediately.
 - GUIDE.md gets a short first-run section for each platform: Windows
-  SmartScreen "More info → Run anyway", and macOS right-click → Open for the
-  unsigned binary.
+  SmartScreen "More info → Run anyway", and for the unsigned macOS binary
+  System Settings → Privacy & Security → Open Anyway (right-click → Open no
+  longer bypasses Gatekeeper since macOS 15).
 - Sign-in always uses the browser flow (`device` false); `chorus login --device`
   stays the command-line route for machines without a browser.
 

@@ -108,8 +108,9 @@ type webServer struct {
 	// console opens Chorus's own terminal window for an assistant's sign-in.
 	console     func() (*os.File, *os.File, error)
 	loginMu     sync.Mutex
-	logins      map[string]string // "running", "done" or "failed"; absent means idle
+	logins      map[string]string // "running", "done", "failed" or "cancelled"; absent means idle
 	loginActive bool
+	loginCancel context.CancelFunc
 }
 
 func newWebServer(ctx context.Context, base, cwd string, timeout, port int) (*webServer, error) {
@@ -400,13 +401,24 @@ func (s *webServer) handleState(w http.ResponseWriter, r *http.Request) {
 // handleLogin runs an assistant's own sign-in in Chorus's terminal window, one
 // at a time. The browser polls /api/state for the result.
 func (s *webServer) handleLogin(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
+	if r.Method != http.MethodPost && r.Method != http.MethodDelete {
 		writeJSONError(w, http.StatusMethodNotAllowed, "Method not allowed")
 		return
 	}
 	name := strings.TrimPrefix(r.URL.Path, "/api/login/")
 	if !validAgent(name) {
 		writeJSONError(w, http.StatusBadRequest, "Unknown assistant.")
+		return
+	}
+	if r.Method == http.MethodDelete {
+		s.loginMu.Lock()
+		cancel := s.loginCancel
+		running := s.logins[name] == "running" && cancel != nil
+		s.loginMu.Unlock()
+		if running {
+			cancel()
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"cancelled": running})
 		return
 	}
 	cmd, err := agentCommand(name, loginArgs(name, false)...)
@@ -425,24 +437,32 @@ func (s *webServer) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusConflict, fmt.Sprintf("Chorus has no terminal window to sign in with. Run chorus login %s in a terminal.", name))
 		return
 	}
+	loginCtx, cancel := context.WithCancel(s.serverCtx)
 	s.logins[name] = "running"
 	s.loginActive = true
+	s.loginCancel = cancel
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
+		defer cancel()
 		fmt.Fprintf(out, "\nSigning in to %s. Follow the steps in your browser; if it asks for a code, type it here.\n", name)
-		_ = runAttached(s.serverCtx, cmd, in, out)
+		_ = runAttached(loginCtx, cmd, in, out)
 		in.Close()
 		if out != in {
 			out.Close()
 		}
 		result := "failed"
-		if s.serverCtx.Err() == nil && health(s.serverCtx, name).State == "Ready" {
+		switch {
+		case s.serverCtx.Err() != nil:
+		case loginCtx.Err() != nil:
+			result = "cancelled"
+		case health(s.serverCtx, name).State == "Ready":
 			result = "done"
 		}
 		s.loginMu.Lock()
 		s.logins[name] = result
 		s.loginActive = false
+		s.loginCancel = nil
 		s.loginMu.Unlock()
 	}()
 	writeJSON(w, http.StatusAccepted, map[string]any{"login": "running"})

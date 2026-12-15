@@ -291,6 +291,7 @@
   const state = {
     meta: null,
     stopped: false,
+    loginPolls: new Set(),
     health: null,
     healthLoading: false,
     selectedRunId: null,
@@ -527,7 +528,7 @@
   function agentAction(n, st) {
     const login = state.meta?.logins?.[n];
     if (login === 'running') {
-      return 'Follow the steps in your browser. If it asks for a code, look at the Chorus window.';
+      return `Follow the steps in your browser. If it asks for a code, look at the Chorus window. <button class="link-btn" type="button" data-cancel-login="${esc(n)}">Cancel</button>`;
     }
     if (st === 'Sign-in needed') {
       return `<button class="link-btn" type="button" data-login="${esc(n)}">Sign in</button>`;
@@ -552,6 +553,7 @@
       await api(`/api/login/${encodeURIComponent(n)}`, { method: 'POST' });
     } catch (err) {
       showError(err.message);
+      renderAgentViews(); // re-enable the button so the user can try again
       return;
     }
     state.meta.logins = Object.assign({}, state.meta.logins, { [n]: 'running' });
@@ -559,16 +561,39 @@
     pollLogin(n);
   }
 
-  async function pollLogin(n) {
-    if (state.stopped) return;
-    await refreshState();
-    const st = state.meta?.logins?.[n];
-    if (st === 'running') {
-      setTimeout(() => pollLogin(n), 2000);
-      return;
+  async function cancelLogin(n) {
+    try {
+      await api(`/api/login/${encodeURIComponent(n)}`, { method: 'DELETE' });
+    } catch (err) {
+      showError(err.message);
     }
-    if (st === 'failed') showError(`${n} sign-in did not finish. Try again, or run chorus login ${n} in a terminal.`);
-    await refreshHealth();
+  }
+
+  // Poll only sign-in status: re-rendering the composer would disturb typing.
+  async function pollLogin(n) {
+    if (state.stopped || state.loginPolls.has(n)) return;
+    state.loginPolls.add(n);
+    try {
+      for (;;) {
+        await new Promise(r => setTimeout(r, 2000));
+        if (state.stopped) return;
+        let meta;
+        try {
+          meta = await api('/api/state');
+        } catch {
+          continue;
+        }
+        if (state.stopped) return;
+        state.meta.logins = meta.logins || {};
+        const st = state.meta.logins[n];
+        if (st === 'running') continue; // unchanged: leave Settings and the strip alone
+        if (st === 'failed') showError(`${n} sign-in did not finish. Try again, or run chorus login ${n} in a terminal.`);
+        await refreshHealth();
+        return;
+      }
+    } finally {
+      state.loginPolls.delete(n);
+    }
   }
 
   async function quitChorus() {
@@ -1085,6 +1110,10 @@
       const meta = await api('/api/state');
       if (state.stopped) return;
       state.meta = meta;
+      // Pick up a sign-in started before a reload or in another tab.
+      for (const [n, st] of Object.entries(meta.logins || {})) {
+        if (st === 'running') pollLogin(n);
+      }
       renderHistory();
       renderHealthStrip();
       if (!state.selectedRunId) renderComposer();
@@ -1205,6 +1234,12 @@
     if (btn) {
       btn.disabled = true;
       startLogin(btn.dataset.login);
+      return;
+    }
+    const cancel = e.target.closest('[data-cancel-login]');
+    if (cancel) {
+      cancel.disabled = true;
+      cancelLogin(cancel.dataset.cancelLogin);
     }
   });
 

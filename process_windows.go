@@ -23,6 +23,10 @@ func killTree(cmd *exec.Cmd) {
 		_ = cmd.Process.Kill()
 	}
 }
+
+// interruptAttached stops a foreground sign-in and any CLI it launched, so the
+// console window can close when Chorus exits.
+func interruptAttached(cmd *exec.Cmd) { killTree(cmd) }
 func console() (*os.File, *os.File, error) {
 	in, err := os.OpenFile("CONIN$", os.O_RDWR, 0)
 	if err != nil {

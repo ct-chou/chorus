@@ -42,12 +42,14 @@ if you also have an older `~/bin/chorus` script on PATH.
 - **Windows:** if SmartScreen says it protected your PC, choose **More info**, then
   **Run anyway**. A console window opens next to your browser; leave it open while
   you use Chorus.
-- **macOS:** the first time, right-click (or Control-click) `chorus`, choose
-  **Open**, then **Open** again. In a terminal, `xattr -d com.apple.quarantine chorus`
-  does the same. Terminal opens next to your browser; leave it open while you use
-  Chorus.
+- **macOS:** the first time, double-click `chorus` and close the warning. Then
+  open **System Settings → Privacy & Security**, scroll to Security, choose
+  **Open Anyway** next to Chorus, and confirm. In a terminal,
+  `xattr -d com.apple.quarantine chorus` does the same. Terminal opens next to
+  your browser; leave it open while you use Chorus.
 - Press **Quit** in the browser when you're done. Chorus stops and its window
-  closes (macOS Terminal shows "Process completed").
+  closes (macOS Terminal shows "Process completed"). Closing the window also
+  stops Chorus cleanly.
 - If Chorus cannot start, the window shows why and waits for Enter.
 
 These initial builds are **unsigned** and macOS builds are **not notarized**.
@@ -76,7 +78,8 @@ as enabled and make it the suggested host. You can change the selection before s
 In the browser, **Settings** shows each assistant's status. **Sign in** runs that
 assistant's own sign-in in the Chorus window: follow the steps in your browser,
 and if it asks for a code, type it in the Chorus window. The status turns to
-Ready on its own. Missing assistants show an **Install** link to their official
+Ready on its own. If you give up partway, choose **Cancel** to stop that
+sign-in and try again. Missing assistants show an **Install** link to their official
 page. For a machine without a browser, use `chorus login codex --device` or
 `chorus login agy --device` in a terminal.
 
