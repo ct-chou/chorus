@@ -4,15 +4,18 @@ Ask your choice of Claude, Codex, and agy the same question, then discuss their 
 of them. General questions are the default. The discussion starts as a normal
 chat, without forcing plan mode.
 
-Chorus is a **terminal application**, distributed as one executable. It does not
-include the assistants or their subscriptions. You need each assistant's CLI
+Chorus is one executable. Double-click it, or run `chorus` with nothing after it,
+to use it in your web browser; every feature is also available from the
+terminal. It does not include the assistants or their subscriptions. You need each assistant's CLI
 installed and signed in. Available assistants can still answer if one is missing.
 
 ## First-time setup
 
 1. Extract the archive for your operating system and processor.
-2. Open a terminal in the extracted folder.
-3. Run the executable's `setup` command and follow its prompts.
+2. Double-click `chorus.exe` (Windows) or `chorus` (macOS). Chorus opens in your
+   browser; open **Settings** to choose assistants, sign in, or find install links.
+3. Or, from a terminal in the extracted folder, run the executable's `setup`
+   command and follow its prompts.
 
 | Computer | Archive suffix | Run setup |
 | --- | --- | --- |
@@ -33,6 +36,19 @@ user `PATH`. It does not alter shell profiles or system settings. Open a new
 terminal after changing PATH. Installation refuses to overwrite an existing
 executable; upgrade by replacing that file explicitly. Prefer the new binary
 if you also have an older `~/bin/chorus` script on PATH.
+
+### First run on Windows and macOS
+
+- **Windows:** if SmartScreen says it protected your PC, choose **More info**, then
+  **Run anyway**. A console window opens next to your browser; leave it open while
+  you use Chorus.
+- **macOS:** the first time, right-click (or Control-click) `chorus`, choose
+  **Open**, then **Open** again. In a terminal, `xattr -d com.apple.quarantine chorus`
+  does the same. Terminal opens next to your browser; leave it open while you use
+  Chorus.
+- Press **Quit** in the browser when you're done. Chorus stops and its window
+  closes (macOS Terminal shows "Process completed").
+- If Chorus cannot start, the window shows why and waits for Enter.
 
 These initial builds are **unsigned** and macOS builds are **not notarized**.
 Windows or macOS may warn when opening a downloaded executable. Do not treat the
@@ -56,6 +72,13 @@ If saved settings are unreadable or contain an invalid assistant list, Chorus
 stops before sending questions. Run `chorus setup` to repair them. During repair
 all assistants start off. Use `chorus setup --host claude` to preselect Claude
 as enabled and make it the suggested host. You can change the selection before saving.
+
+In the browser, **Settings** shows each assistant's status. **Sign in** runs that
+assistant's own sign-in in the Chorus window: follow the steps in your browser,
+and if it asks for a code, type it in the Chorus window. The status turns to
+Ready on its own. Missing assistants show an **Install** link to their official
+page. For a machine without a browser, use `chorus login codex --device` or
+`chorus login agy --device` in a terminal.
 
 `chorus setup` checks installation and sign-in, offers each official login flow,
 and saves your preferred discussion host. It displays installation guidance for
@@ -100,8 +123,9 @@ chorus --mode project "Review this project's architecture."
 chorus --timeout 180 "Compare SQLite and PostgreSQL for a hobby app."
 ```
 
-Run `chorus` alone for a friendly multiline question prompt. Finish with a dot
-on a line by itself. First launch offers setup. Alternatively pipe a question in:
+Run `chorus ask` for a friendly multiline question prompt. Finish with a dot
+on a line by itself. First launch offers setup. (`chorus` alone opens the browser
+UI.) Alternatively pipe a question in:
 
 ```sh
 printf '%s\n' 'How can I read more consistently?' | chorus
@@ -140,10 +164,14 @@ host. It never silently changes your preferred host for future discussions.
 ## Local browser UI
 
 ```text
+chorus
 chorus ui
 chorus ui --port 8787
 chorus ui --port 8787 --no-open
 ```
+
+`chorus` with no question (or a double-click) does the same as `chorus ui`.
+A piped question or `--no-interactive` never opens the browser.
 
 `chorus ui` starts a loopback-only local HTTP server (`127.0.0.1`) protected by
 a random per-session token and opens Chorus in your web browser. It lets you
@@ -151,6 +179,12 @@ compose questions in General or Project mode, watch answers arrive side by side
 or in tabs with rendered Markdown, retry missing answers, browse saved history,
 toggle assistants and host settings, and synthesize or ask follow-up questions
 directly in the browser (saved in each run's `discussion.json`).
+
+Keep the window that started Chorus open while you use the browser. **Quit**
+stops Chorus; if answers are still arriving it asks first, and anything already
+saved stays in history so you can retry the rest later. Ctrl+C in the window
+also stops it. The address includes a new token each time, so a bookmark from
+an earlier session will not work.
 
 If you run Chorus on a remote Linux machine over SSH, start it with a fixed
 port and `--no-open`, forward that port from your local computer (for example
