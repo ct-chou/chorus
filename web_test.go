@@ -973,3 +973,78 @@ func TestUIBannerShowsVersion(t *testing.T) {
 	}
 	quitTestUI(t, url, done)
 }
+
+func askViaAPI(t *testing.T, ts *httptest.Server, token, question string) string {
+	t.Helper()
+	resp := apiReq(t, ts, token, "POST", "/api/ask", map[string]any{"question": question, "mode": "general", "host": "agy"})
+	defer resp.Body.Close()
+	var out struct {
+		ID string `json:"id"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	if resp.StatusCode != http.StatusAccepted || out.ID == "" {
+		t.Fatalf("ask failed: %d %+v", resp.StatusCode, out)
+	}
+	return out.ID
+}
+
+func listedIDs(t *testing.T, ts *httptest.Server, token string) []string {
+	t.Helper()
+	resp := apiReq(t, ts, token, "GET", "/api/state", nil)
+	defer resp.Body.Close()
+	var out struct {
+		Runs []struct {
+			ID string `json:"id"`
+		} `json:"runs"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, r := range out.Runs {
+		ids = append(ids, r.ID)
+	}
+	return ids
+}
+
+func TestWebDeleteRun(t *testing.T) {
+	helpers(t)
+	ws, ts, base := newTestWebServer(t)
+	id := askViaAPI(t, ts, ws.token, "Delete me")
+	waitJobDone(t, ts, ws.token, id)
+
+	if code, _ := postStatus(t, ts, "", "DELETE", "/api/runs/"+id); code != http.StatusUnauthorized {
+		t.Fatalf("no token: %d", code)
+	}
+	if code, body := postStatus(t, ts, ws.token, "DELETE", "/api/runs/"+id); code != http.StatusOK || !strings.Contains(body, `"deleted":true`) {
+		t.Fatalf("delete: %d %s", code, body)
+	}
+	if ids := listedIDs(t, ts, ws.token); len(ids) != 0 {
+		t.Fatalf("still listed: %v", ids)
+	}
+	if _, err := os.Stat(filepath.Join(base, id)); !os.IsNotExist(err) {
+		t.Fatalf("folder still there: %v", err)
+	}
+	if code, _ := postStatus(t, ts, ws.token, "DELETE", "/api/runs/"+id); code != http.StatusNotFound {
+		t.Fatalf("second delete: %d", code)
+	}
+	if code, _ := postStatus(t, ts, ws.token, "DELETE", "/api/runs/.deleting-x"); code != http.StatusBadRequest {
+		t.Fatalf("hidden ID: %d", code)
+	}
+
+	t.Setenv("CHORUS_TEST_SLEEP", "claude")
+	busy := askViaAPI(t, ts, ws.token, "Still answering")
+	if code, body := postStatus(t, ts, ws.token, "DELETE", "/api/runs/"+busy); code != http.StatusConflict || !strings.Contains(body, "Stop it first") {
+		t.Fatalf("running delete: %d %s", code, body)
+	}
+	if ids := listedIDs(t, ts, ws.token); len(ids) != 1 || ids[0] != busy {
+		t.Fatalf("running question lost: %v", ids)
+	}
+	if code, _ := postStatus(t, ts, ws.token, "POST", "/api/runs/"+busy+"/cancel"); code != http.StatusOK {
+		t.Fatalf("cancel: %d", code)
+	}
+	waitJobDone(t, ts, ws.token, busy)
+	if code, _ := postStatus(t, ts, ws.token, "DELETE", "/api/runs/"+busy); code != http.StatusOK {
+		t.Fatalf("delete after stop: %d", code)
+	}
+}

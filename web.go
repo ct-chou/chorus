@@ -178,6 +178,7 @@ func (a *App) serveUI(ctx context.Context, o Options) error {
 	if err != nil {
 		return err
 	}
+	cleanupDeleted(ws.base)
 	httpSrv := &http.Server{
 		Handler:           ws.handler(),
 		ReadHeaderTimeout: 10 * time.Second,
@@ -621,11 +622,14 @@ func (s *webServer) handleRuns(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(parts) == 1 {
-		if r.Method != http.MethodGet {
+		switch r.Method {
+		case http.MethodGet:
+			s.handleGetRun(w, id, dir)
+		case http.MethodDelete:
+			s.handleDeleteRun(w, id)
+		default:
 			writeJSONError(w, http.StatusMethodNotAllowed, "Method not allowed")
-			return
 		}
-		s.handleGetRun(w, id, dir)
 		return
 	}
 	if len(parts) != 2 {
@@ -813,6 +817,33 @@ func (s *webServer) handleCancelRun(w http.ResponseWriter, id string) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"cancelled": false})
+}
+
+// handleDeleteRun permanently deletes a saved question that is not running.
+// The job lock is held throughout so no new job can start on it meanwhile.
+func (s *webServer) handleDeleteRun(w http.ResponseWriter, id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if j := s.jobs[id]; j != nil {
+		j.mu.Lock()
+		active := j.active
+		j.mu.Unlock()
+		if active {
+			writeJSONError(w, http.StatusConflict, "Answers are still arriving for this question. Stop it first.")
+			return
+		}
+	}
+	switch err := deleteRun(s.base, id); {
+	case errors.Is(err, errRunNotFound):
+		writeJSONError(w, http.StatusNotFound, err.Error())
+	case errors.Is(err, errRunLocked):
+		writeJSONError(w, http.StatusConflict, err.Error())
+	case err != nil:
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+	default:
+		delete(s.jobs, id)
+		writeJSON(w, http.StatusOK, map[string]any{"deleted": true})
+	}
 }
 
 func (s *webServer) claimJob(id string, job *webJob) error {
