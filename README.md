@@ -38,6 +38,7 @@ Run `./chorus install` or `.\chorus.exe install` and follow the PATH instruction
 | `chorus retry` | Ask only the assistants that missed the last question |
 | `chorus history` | List saved questions |
 | `chorus resume` | Start a fresh chat about the latest saved answers |
+| `chorus ui` | Open the local browser UI to compare answers and discuss |
 
 General questions are the default. For code questions, run `chorus --mode project "Explain this project"` from your project folder.
 

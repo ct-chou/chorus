@@ -35,6 +35,7 @@ const usage = `Chorus — your assistants, one conversation.
   chorus history                    Browse saved questions and dates
   chorus resume [ID|latest]          Discuss saved answers without querying again
   chorus retry [ID|latest]           Retry only failed/missing answers, then discuss
+  chorus ui                         Open the local browser UI
   chorus install                    Copy this executable into your user bin folder
 
 Options (after the command, before or after your question)
@@ -42,6 +43,8 @@ Options (after the command, before or after your question)
   --host agy|claude|codex   Assistant hosting the discussion (saved by setup)
   --timeout SECONDS        Per-answer timeout, default 120; 0 means no limit
   --base-dir DIRECTORY     Where to save answers (or set CHORUS_DIR)
+  --port PORT              Local port for chorus ui (0 chooses an open port)
+  --no-open                Print the browser UI address without launching a browser
   --no-interactive         Save answers without login prompts or a discussion
   --device                 Browserless login for Codex or agy
   --keep-dir               Accepted for compatibility; answers are always kept
@@ -71,10 +74,10 @@ Running from an extracted folder? Use ./chorus on macOS or Linux and
 `
 
 type Options struct {
-	Command, Mode, Host, Base                     string
-	Timeout                                       int
-	NoInteractive, Device, Help, Version, HostSet bool
-	Args                                          []string
+	Command, Mode, Host, Base                             string
+	Timeout, Port                                         int
+	NoInteractive, Device, Help, Version, HostSet, NoOpen bool
+	Args                                                  []string
 }
 
 func parse(args []string) (Options, error) {
@@ -85,7 +88,7 @@ func parse(args []string) (Options, error) {
 	o := Options{Command: "ask", Mode: "general", Host: cfg.Host, Base: baseDir(), Timeout: 120}
 	if len(args) > 0 {
 		switch args[0] {
-		case "help", "quickstart", "ask", "setup", "doctor", "login", "history", "resume", "retry", "install":
+		case "help", "quickstart", "ask", "setup", "doctor", "login", "history", "resume", "retry", "install", "ui":
 			o.Command = args[0]
 			args = args[1:]
 		}
@@ -100,7 +103,7 @@ func parse(args []string) (Options, error) {
 		switch s {
 		case "--":
 			end = true
-		case "--mode", "--host", "--timeout", "--base-dir":
+		case "--mode", "--host", "--timeout", "--base-dir", "--port":
 			if i+1 >= len(args) {
 				return o, fmt.Errorf("%s needs a value", s)
 			}
@@ -120,7 +123,15 @@ func parse(args []string) (Options, error) {
 					return o, fmt.Errorf("timeout must be 0–86400 seconds")
 				}
 				o.Timeout = n
+			case "--port":
+				n, err := strconv.Atoi(v)
+				if err != nil || n < 0 || n > 65535 {
+					return o, fmt.Errorf("port must be 0–65535")
+				}
+				o.Port = n
 			}
+		case "--no-open":
+			o.NoOpen = true
 		case "--no-interactive":
 			o.NoInteractive = true
 		case "--device":
@@ -155,7 +166,7 @@ func parse(args []string) (Options, error) {
 		return o, fmt.Errorf("base directory cannot be empty")
 	}
 	switch o.Command {
-	case "help", "quickstart", "setup", "doctor", "history", "install":
+	case "help", "quickstart", "setup", "doctor", "history", "install", "ui":
 		if len(o.Args) > 0 {
 			return o, fmt.Errorf("%s does not accept positional arguments", o.Command)
 		}
@@ -263,6 +274,8 @@ func (a *App) run(ctx context.Context, o Options) error {
 	switch o.Command {
 	case "install":
 		return a.install()
+	case "ui":
+		return a.serveUI(ctx, o)
 	case "setup":
 		return a.setup(ctx, o)
 	case "doctor":
