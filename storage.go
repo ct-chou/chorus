@@ -62,21 +62,48 @@ func configFile() string {
 	}
 	return filepath.Join(d, "config.json")
 }
-func readConfig() Config {
-	c := Config{Host: "agy"}
+
+// Only a first run or a legacy host-only preference implies all assistants.
+func readConfig() (Config, error) {
 	b, err := os.ReadFile(configFile())
-	if err == nil {
-		_ = json.Unmarshal(b, &c)
+	if os.IsNotExist(err) {
+		return Config{Host: "agy", Enabled: names}, nil
 	}
-	c.Enabled = selected(c.Enabled)
-	if len(c.Enabled) == 0 {
+	invalid := fmt.Errorf("cannot read valid assistant settings at %s. Run chorus setup to choose assistants again", configFile())
+	if err != nil {
+		return Config{}, invalid
+	}
+	var fields map[string]json.RawMessage
+	var c Config
+	if json.Unmarshal(b, &fields) != nil || json.Unmarshal(b, &c) != nil {
+		return Config{}, invalid
+	}
+	if _, ok := fields["enabled"]; !ok {
+		if len(fields) != 1 || fields["host"] == nil || !validAgent(c.Host) {
+			return Config{}, invalid
+		}
 		c.Enabled = names
+	}
+	if len(c.Enabled) == 0 || len(selected(c.Enabled)) != len(c.Enabled) {
+		return Config{}, invalid
 	}
 	if !slices.Contains(c.Enabled, c.Host) {
 		c.Host = c.Enabled[0]
 	}
-	return c
+	return c, nil
 }
+
+// A saved discussion can only go to original recipients still enabled today.
+func (r *Run) eligible(enabled []string) []string {
+	var allowed []string
+	for _, n := range selected(r.Assistants) {
+		if slices.Contains(enabled, n) {
+			allowed = append(allowed, n)
+		}
+	}
+	return allowed
+}
+
 func write(path, text string) error { return os.WriteFile(path, []byte(text), 0600) }
 func saveJSON(path string, v any) error {
 	b, err := json.MarshalIndent(v, "", "  ")

@@ -47,7 +47,15 @@ setting. All three start enabled. Choose at least one. Only enabled assistants
 receive new questions, appear as host options, or get checked by `doctor`.
 A single assistant automatically hosts the chat. Saved answers remain available
 when you disable an assistant. A retry only contacts assistants originally asked
-that are still enabled and have a missing or failed answer.
+that are still enabled and have a missing or failed answer. The same original
+recipient restriction applies to discussion hosts on resume and retry, including
+fallbacks and explicit host choices. If none remain enabled, use `chorus setup`
+to re-enable an original assistant.
+
+If saved settings are unreadable or contain an invalid assistant list, Chorus
+stops before sending questions. Run `chorus setup` to repair them. During repair
+all assistants start off. Use `chorus setup --host claude` to preselect Claude
+as enabled and make it the suggested host. You can change the selection before saving.
 
 `chorus setup` checks installation and sign-in, offers each official login flow,
 and saves your preferred discussion host. It displays installation guidance for
