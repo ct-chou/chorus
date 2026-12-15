@@ -1048,3 +1048,25 @@ func TestWebDeleteRun(t *testing.T) {
 		t.Fatalf("delete after stop: %d", code)
 	}
 }
+
+func TestIndexHasDeleteControls(t *testing.T) {
+	ws, ts, _ := newTestWebServer(t)
+	req, _ := http.NewRequest("GET", ts.URL+"/", nil)
+	req.AddCookie(&http.Cookie{Name: "chorus_token_0", Value: ws.token})
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	page := string(b)
+	for _, want := range []string{
+		`id="deleteRunBtn"`, `id="selectHistoryBtn"`, `id="deleteSelectedBtn"`, `data-select-id=`, `method: 'DELETE'`,
+		`This permanently removes the question, its answers, retries and browser follow-up chat from Chorus. It can't be undone. Follow-up chats you had in the terminal are kept by the assistants themselves.`,
+		"Answers are still arriving for this question. Stop it first.",
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("page is missing %q", want)
+		}
+	}
+}
