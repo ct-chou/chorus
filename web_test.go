@@ -5,12 +5,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -201,12 +204,12 @@ func TestWebSecurityAndAuth(t *testing.T) {
 	}
 	var cookie *http.Cookie
 	for _, c := range resp.Cookies() {
-		if c.Name == "chorus_token" {
+		if c.Name == "chorus_token_0" { // test server port
 			cookie = c
 		}
 	}
 	if cookie == nil || !cookie.HttpOnly || cookie.SameSite != http.SameSiteStrictMode {
-		t.Fatalf("expected strict HttpOnly chorus_token cookie, got %+v", cookie)
+		t.Fatalf("expected strict HttpOnly chorus_token_0 cookie, got %+v", cookie)
 	}
 
 	req, _ := http.NewRequest("GET", ts.URL+"/", nil)
@@ -732,7 +735,7 @@ func TestWebQuitStopsRunningLogin(t *testing.T) {
 func TestIndexHasQuitAndSignIn(t *testing.T) {
 	ws, ts, _ := newTestWebServer(t)
 	req, _ := http.NewRequest("GET", ts.URL+"/", nil)
-	req.AddCookie(&http.Cookie{Name: "chorus_token", Value: ws.token})
+	req.AddCookie(&http.Cookie{Name: "chorus_token_0", Value: ws.token})
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -807,4 +810,156 @@ func TestWebCancelLogin(t *testing.T) {
 	if code, body := postStatus(t, ts, ws.token, "POST", "/api/login/codex"); code != http.StatusAccepted {
 		t.Fatalf("a cancelled sign-in must not block the next one: %d %s", code, body)
 	}
+}
+
+// Browsers share cookies across ports on one host, so each copy of Chorus must
+// use its own cookie or opening a second copy breaks reloading the first.
+func TestSessionCookieIsPerPort(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ws, err := newWebServer(ctx, t.TempDir(), t.TempDir(), 10, 8787)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(ws.handler())
+	defer ts.Close()
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.Get(ts.URL + "/?token=" + ws.token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	cookies := resp.Cookies()
+	if len(cookies) != 1 || cookies[0].Name != "chorus_token_8787" {
+		t.Fatalf("cookies: %+v", cookies)
+	}
+	for name, want := range map[string]int{"chorus_token_8787": http.StatusOK, "chorus_token": http.StatusForbidden, "chorus_token_9999": http.StatusForbidden} {
+		req, _ := http.NewRequest("GET", ts.URL+"/", nil)
+		req.AddCookie(&http.Cookie{Name: name, Value: ws.token})
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Fatalf("cookie %s: got %d, want %d", name, resp.StatusCode, want)
+		}
+	}
+}
+
+// startTestUI runs serveUI with output captured line by line. It returns the
+// printed address (empty if none), the collected lines and the result channel.
+func startTestUI(t *testing.T, base string) (string, *[]string, chan error) {
+	t.Helper()
+	pr, pw := io.Pipe()
+	lines := make(chan string, 64)
+	go func() {
+		sc := bufio.NewScanner(pr)
+		for sc.Scan() {
+			lines <- sc.Text()
+		}
+		close(lines)
+	}()
+	a := &App{output: pw}
+	done := make(chan error, 1)
+	go func() {
+		done <- a.serveUI(context.Background(), Options{Port: 0, NoOpen: true, Base: base, Timeout: 3, Mode: "general", Host: "agy"})
+		pw.Close()
+	}()
+	var seen []string
+	for {
+		select {
+		case l, ok := <-lines:
+			if !ok {
+				return "", &seen, done
+			}
+			seen = append(seen, l)
+			if strings.Contains(l, "?token=") {
+				go func() {
+					for range lines {
+					}
+				}()
+				return strings.TrimSpace(l[strings.Index(l, "http://"):]), &seen, done
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("UI address was never printed")
+		}
+	}
+}
+
+func quitTestUI(t *testing.T, url string, done chan error) {
+	t.Helper()
+	base, token, _ := strings.Cut(url, "/?token=")
+	req, _ := http.NewRequest("POST", base+"/api/quit", nil)
+	req.Header.Set("X-Chorus-Token", token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("serveUI did not stop")
+	}
+}
+
+func TestSecondCopyOpensRunningCopy(t *testing.T) {
+	helpers(t)
+	base := t.TempDir()
+	first, _, firstDone := startTestUI(t, base)
+
+	second, lines, secondDone := startTestUI(t, base)
+	select {
+	case err := <-secondDone:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("second copy kept running")
+	}
+	if second != first {
+		t.Fatalf("second copy pointed at %q, want the running copy %q (output %q)", second, first, *lines)
+	}
+	if !strings.Contains(strings.Join(*lines, "\n"), "already running") {
+		t.Fatalf("no explanation printed: %q", *lines)
+	}
+
+	quitTestUI(t, first, firstDone)
+	if _, err := os.Stat(uiInstanceFile(base)); !os.IsNotExist(err) {
+		t.Fatalf("instance file left after quit: %v", err)
+	}
+}
+
+func TestStaleInstanceFileIsIgnored(t *testing.T) {
+	helpers(t)
+	base := t.TempDir()
+	// A copy that crashed: its address no longer answers.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadPort := ln.Addr().(*net.TCPAddr).Port
+	ln.Close()
+	if err := saveJSON(uiInstanceFile(base), map[string]any{"pid": 1, "port": deadPort, "token": "stale"}); err != nil {
+		t.Fatal(err)
+	}
+	url, lines, done := startTestUI(t, base)
+	if url == "" || strings.Contains(url, fmt.Sprintf(":%d/", deadPort)) {
+		t.Fatalf("did not start a fresh copy: %q", *lines)
+	}
+	info, err := os.Stat(uiInstanceFile(base))
+	if err != nil || (runtime.GOOS != "windows" && info.Mode().Perm() != 0600) {
+		t.Fatalf("instance file must exist and be private: %v %v", info, err)
+	}
+	var rec struct {
+		Port int `json:"port"`
+	}
+	if err := json.Unmarshal([]byte(read(uiInstanceFile(base))), &rec); err != nil || !strings.Contains(url, fmt.Sprintf(":%d/", rec.Port)) {
+		t.Fatalf("instance file does not point at the new copy: %q vs %s", read(uiInstanceFile(base)), url)
+	}
+	quitTestUI(t, url, done)
 }

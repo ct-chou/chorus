@@ -150,7 +150,18 @@ func (s *webServer) handleQuit(w http.ResponseWriter, r *http.Request) {
 	s.requestQuit()
 }
 
+// cookieName is per port: browsers share cookies across ports on one host.
+func (s *webServer) cookieName() string { return fmt.Sprintf("chorus_token_%d", s.port) }
+
 func (a *App) serveUI(ctx context.Context, o Options) error {
+	if url, ok := runningUI(o.Base); ok {
+		a.say("Chorus is already running. Opening it in your browser:")
+		a.say("  %s", url)
+		if !o.NoOpen {
+			openBrowser(url)
+		}
+		return nil
+	}
 	cwd, err := os.Getwd()
 	if err != nil {
 		return err
@@ -174,6 +185,10 @@ func (a *App) serveUI(ctx context.Context, o Options) error {
 	}
 
 	url := fmt.Sprintf("http://127.0.0.1:%d/?token=%s", port, ws.token)
+	// Best effort: without the file a second launch just starts its own copy.
+	if saveJSON(uiInstanceFile(ws.base), uiInstance{PID: os.Getpid(), Port: port, Token: ws.token}) == nil {
+		defer removeUIInstance(ws.base, ws.token)
+	}
 	a.say("Chorus local UI running at:")
 	a.say("  %s", url)
 	a.say("Press Ctrl+C to stop.")
@@ -297,7 +312,7 @@ func (s *webServer) handleIndex(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		http.SetCookie(w, &http.Cookie{
-			Name:     "chorus_token",
+			Name:     s.cookieName(),
 			Value:    s.token,
 			Path:     "/",
 			HttpOnly: true,
@@ -306,7 +321,7 @@ func (s *webServer) handleIndex(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}
-	c, err := r.Cookie("chorus_token")
+	c, err := r.Cookie(s.cookieName())
 	if err != nil || !s.tokenMatches(c.Value) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusForbidden)
@@ -1195,4 +1210,55 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 func writeJSONError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"error": msg})
+}
+
+// uiInstanceFile records the running copy's address so a second launch can
+// open it instead of starting another server on the same saved questions. It
+// holds the session token, so saveJSON keeps it readable only by the user.
+func uiInstanceFile(base string) string { return filepath.Join(base, ".chorus-ui.json") }
+
+type uiInstance struct {
+	PID   int    `json:"pid"`
+	Port  int    `json:"port"`
+	Token string `json:"token"`
+}
+
+func readUIInstance(base string) (uiInstance, bool) {
+	var inst uiInstance
+	b, err := os.ReadFile(uiInstanceFile(base))
+	if err != nil || json.Unmarshal(b, &inst) != nil || inst.Port <= 0 || inst.Token == "" {
+		return inst, false
+	}
+	return inst, true
+}
+
+// runningUI returns the address of a copy of Chorus that is still serving this
+// folder. A file left by a copy that crashed fails the check and is ignored.
+func runningUI(base string) (string, bool) {
+	inst, ok := readUIInstance(base)
+	if !ok {
+		return "", false
+	}
+	addr := fmt.Sprintf("http://127.0.0.1:%d", inst.Port)
+	req, err := http.NewRequest(http.MethodGet, addr+"/api/state", nil)
+	if err != nil {
+		return "", false
+	}
+	req.Header.Set("X-Chorus-Token", inst.Token)
+	resp, err := (&http.Client{Timeout: 2 * time.Second}).Do(req)
+	if err != nil {
+		return "", false
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", false
+	}
+	return fmt.Sprintf("%s/?token=%s", addr, inst.Token), true
+}
+
+// removeUIInstance deletes the file only if it still describes this copy.
+func removeUIInstance(base, token string) {
+	if inst, ok := readUIInstance(base); ok && inst.Token == token {
+		_ = os.Remove(uiInstanceFile(base))
+	}
 }

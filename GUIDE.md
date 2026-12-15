@@ -189,6 +189,13 @@ saved stays in history so you can retry the rest later. Ctrl+C in the window
 also stops it. The address includes a new token each time, so a bookmark from
 an earlier session will not work.
 
+Only one copy of the browser UI runs for each storage folder. Double-clicking
+Chorus (or running `chorus ui`) again while it is running just opens the running
+copy in your browser. To find it, Chorus keeps its address in `.chorus-ui.json`
+in the storage folder while it runs; the file is readable only by you and is
+removed when Chorus stops. Avoid running `chorus retry` or `chorus resume` in a
+terminal on a question the browser is working on at the same time.
+
 If you run Chorus on a remote Linux machine over SSH, start it with a fixed
 port and `--no-open`, forward that port from your local computer (for example
 `ssh -L 8787:127.0.0.1:8787 host`), and open the printed URL in your local
