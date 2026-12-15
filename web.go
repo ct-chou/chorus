@@ -100,6 +100,10 @@ type webServer struct {
 	mu   sync.RWMutex
 	jobs map[string]*webJob
 	wg   sync.WaitGroup
+
+	// quit is closed once when the browser asks Chorus to stop.
+	quit     chan struct{}
+	quitOnce sync.Once
 }
 
 func newWebServer(ctx context.Context, base, cwd string, timeout, port int) (*webServer, error) {
@@ -119,7 +123,22 @@ func newWebServer(ctx context.Context, base, cwd string, timeout, port int) (*we
 		port:           port,
 		serverCtx:      ctx,
 		jobs:           map[string]*webJob{},
+		quit:           make(chan struct{}),
 	}, nil
+}
+
+func (s *webServer) requestQuit() { s.quitOnce.Do(func() { close(s.quit) }) }
+
+func (s *webServer) handleQuit(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"stopping": true})
+	if f, ok := w.(http.Flusher); ok {
+		f.Flush()
+	}
+	s.requestQuit()
 }
 
 func (a *App) serveUI(ctx context.Context, o Options) error {
@@ -163,17 +182,19 @@ func (a *App) serveUI(ctx context.Context, o Options) error {
 
 	select {
 	case <-ctx.Done():
-		cancelAll()
-		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = httpSrv.Shutdown(shutCtx)
-		ws.wg.Wait()
-		return nil
+	case <-ws.quit:
 	case err := <-errCh:
 		cancelAll()
 		ws.wg.Wait()
 		return err
 	}
+	cancelAll()
+	shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = httpSrv.Shutdown(shutCtx)
+	ws.wg.Wait()
+	a.say("Chorus stopped.")
+	return nil
 }
 
 func openBrowser(url string) {
@@ -200,6 +221,7 @@ func (s *webServer) handler() http.Handler {
 	mux.HandleFunc("/api/config", s.withAuth(s.handleConfig))
 	mux.HandleFunc("/api/ask", s.withAuth(s.handleAsk))
 	mux.HandleFunc("/api/runs/", s.withAuth(s.handleRuns))
+	mux.HandleFunc("/api/quit", s.withAuth(s.handleQuit))
 	return s.withHostCheck(mux)
 }
 

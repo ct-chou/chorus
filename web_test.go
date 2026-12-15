@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -477,5 +479,85 @@ func TestWebCancelRunningJob(t *testing.T) {
 	claudeRes, _ := results["claude"].(map[string]any)
 	if claudeRes["state"] != "Cancelled" {
 		t.Fatalf("expected Cancelled state, got %+v", claudeRes)
+	}
+}
+
+func TestWebQuit(t *testing.T) {
+	ws, ts, _ := newTestWebServer(t)
+	for _, tc := range []struct {
+		token, method string
+		want          int
+	}{
+		{"", "POST", http.StatusUnauthorized},
+		{ws.token, "GET", http.StatusMethodNotAllowed},
+		{ws.token, "POST", http.StatusOK},
+		{ws.token, "POST", http.StatusOK}, // a second quit must not panic
+	} {
+		resp := apiReq(t, ts, tc.token, tc.method, "/api/quit", nil)
+		resp.Body.Close()
+		if resp.StatusCode != tc.want {
+			t.Fatalf("%s with token %t: got %d, want %d", tc.method, tc.token != "", resp.StatusCode, tc.want)
+		}
+	}
+	select {
+	case <-ws.quit:
+	default:
+		t.Fatal("quit was not signalled")
+	}
+}
+
+func TestServeUIQuitExits(t *testing.T) {
+	helpers(t)
+	pr, pw := io.Pipe()
+	lines := make(chan string, 16)
+	go func() {
+		sc := bufio.NewScanner(pr)
+		for sc.Scan() {
+			lines <- sc.Text()
+		}
+		close(lines)
+	}()
+	a := &App{output: pw}
+	done := make(chan error, 1)
+	go func() {
+		done <- a.serveUI(context.Background(), Options{Port: 0, NoOpen: true, Base: t.TempDir(), Timeout: 3, Mode: "general", Host: "agy"})
+		pw.Close()
+	}()
+	var url string
+	for url == "" {
+		select {
+		case l := <-lines:
+			if strings.Contains(l, "?token=") {
+				url = strings.TrimSpace(l)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("UI address was never printed")
+		}
+	}
+	base, token, _ := strings.Cut(url, "/?token=")
+	req, _ := http.NewRequest("POST", base+"/api/quit", nil)
+	req.Header.Set("X-Chorus-Token", token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("quit returned %d", resp.StatusCode)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("serveUI did not return after quit")
+	}
+	var rest []string
+	for l := range lines {
+		rest = append(rest, l)
+	}
+	if !strings.Contains(strings.Join(rest, "\n"), "Chorus stopped.") {
+		t.Fatalf("missing stop message: %q", rest)
 	}
 }
