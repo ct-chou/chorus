@@ -74,7 +74,11 @@ type Options struct {
 }
 
 func parse(args []string) (Options, error) {
-	o := Options{Command: "ask", Mode: "general", Host: readConfig().Host, Base: baseDir(), Timeout: 120}
+	cfg, configErr := readConfig()
+	if configErr != nil {
+		cfg.Host = "agy"
+	}
+	o := Options{Command: "ask", Mode: "general", Host: cfg.Host, Base: baseDir(), Timeout: 120}
 	if len(args) > 0 {
 		switch args[0] {
 		case "help", "quickstart", "ask", "setup", "doctor", "login", "history", "resume", "retry", "install":
@@ -132,8 +136,13 @@ func parse(args []string) (Options, error) {
 	if o.Mode != "general" && o.Mode != "project" {
 		return o, fmt.Errorf("mode must be general or project")
 	}
-	if o.HostSet && validAgent(o.Host) && !slices.Contains(readConfig().Enabled, o.Host) {
-		return o, fmt.Errorf("%s is disabled. Enable it with chorus setup", o.Host)
+	if !o.Help && !o.Version && (o.Command == "ask" || o.Command == "resume" || o.Command == "retry" || o.Command == "doctor") {
+		if configErr != nil {
+			return o, configErr
+		}
+		if o.HostSet && validAgent(o.Host) && !slices.Contains(cfg.Enabled, o.Host) {
+			return o, fmt.Errorf("%s is disabled. Enable it with chorus setup", o.Host)
+		}
 	}
 	if !validAgent(o.Host) {
 		return o, fmt.Errorf("host must be agy, claude, or codex")
@@ -253,7 +262,11 @@ func (a *App) run(ctx context.Context, o Options) error {
 	case "setup":
 		return a.setup(ctx, o)
 	case "doctor":
-		all := allHealth(ctx, readConfig().Enabled)
+		cfg, err := readConfig()
+		if err != nil {
+			return err
+		}
+		all := allHealth(ctx, cfg.Enabled)
 		ready := 0
 		for _, h := range all {
 			a.say("%-8s %s", h.Name, h.State)
@@ -304,16 +317,20 @@ func (a *App) run(ctx context.Context, o Options) error {
 		if err = workspace(r); err != nil {
 			return err
 		}
-		enabled := readConfig().Enabled
-		if o.HostSet || !slices.Contains(enabled, r.Host) {
+		cfg, err := readConfig()
+		if err != nil {
+			return err
+		}
+		allowed := r.eligible(cfg.Enabled)
+		if o.HostSet && !slices.Contains(allowed, o.Host) {
+			return fmt.Errorf("%s was not included in this discussion", o.Host)
+		}
+		if o.HostSet {
 			r.Host = o.Host
 		}
 		if o.Command == "retry" {
 			var failed []string
-			for _, n := range selected(r.Assistants) {
-				if !slices.Contains(enabled, n) {
-					continue
-				}
+			for _, n := range allowed {
 				v, ok := r.Results[n]
 				if !ok || v.Code != 0 || v.Bytes == 0 {
 					failed = append(failed, n)
@@ -386,7 +403,14 @@ func (a *App) setup(ctx context.Context, o Options) error {
 	a.say("Welcome to Chorus. Each assistant uses its own CLI and account.")
 	a.say("Chorus does not install third-party software or store your passwords.")
 	ready := map[string]bool{}
-	current := readConfig().Enabled
+	cfg, err := readConfig()
+	if err != nil {
+		a.say("Could not read your settings. All assistants start off until you select them again.")
+	}
+	current := cfg.Enabled
+	if o.HostSet && !slices.Contains(current, o.Host) {
+		current = append(current, o.Host)
+	}
 	var enabled []string
 	a.say("Choose who receives your questions. Press Enter to keep each setting.")
 	for _, n := range names {
@@ -487,7 +511,11 @@ func (a *App) ask(ctx context.Context, o Options) error {
 					if err := a.setup(ctx, o); err != nil {
 						return err
 					}
-					o.Host = readConfig().Host
+					cfg, err := readConfig()
+					if err != nil {
+						return err
+					}
+					o.Host = cfg.Host
 				}
 			}
 			a.say("What would you like to ask? Use as many lines as you need; finish with a dot on its own line.")
@@ -532,7 +560,11 @@ func (a *App) ask(ctx context.Context, o Options) error {
 	if err != nil {
 		return err
 	}
-	enabled := readConfig().Enabled
+	cfg, err := readConfig()
+	if err != nil {
+		return err
+	}
+	enabled := cfg.Enabled
 	r := &Run{Assistants: enabled, ID: id, Dir: dir, Created: now, Question: query, Mode: o.Mode, Host: o.Host, Timeout: o.Timeout, Results: map[string]Result{}}
 	if o.Mode == "project" {
 		r.Workspace = cwd
@@ -598,7 +630,15 @@ func (a *App) handoff(ctx context.Context, r *Run) error {
 		return err
 	}
 	preferred := r.Host
-	all := allHealth(ctx, readConfig().Enabled)
+	cfg, err := readConfig()
+	if err != nil {
+		return err
+	}
+	allowed := r.eligible(cfg.Enabled)
+	if len(allowed) == 0 {
+		return fmt.Errorf("no original assistant is enabled. Run chorus setup to re-enable one of %s", strings.Join(selected(r.Assistants), ", "))
+	}
+	all := allHealth(ctx, allowed)
 	ready := map[string]bool{}
 	for _, h := range all {
 		ready[h.Name] = h.State == "Ready"
@@ -637,7 +677,7 @@ func (a *App) handoff(ctx context.Context, r *Run) error {
 	seed := "Read " + filepath.Join(r.Dir, "synthesis.txt") + " and follow its instructions to summarize and discuss the saved answers. This is a normal chat, not plan mode."
 	a.say("Opening a discussion with %s...", r.Host)
 	if err := a.interactive(r.Host, chatArgs(r.Host, r.Dir, seed), r.Workspace); err != nil {
-		return fmt.Errorf("discussion ended with an error: %w; reopen with chorus resume %s --host claude (or codex/agy)", err, r.ID)
+		return fmt.Errorf("discussion ended with an error: %w; reopen with chorus resume %s", err, r.ID)
 	}
 	return nil
 }

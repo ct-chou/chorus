@@ -109,7 +109,7 @@ func helpers(t *testing.T) string {
 func testRun(t *testing.T, mode string) *Run {
 	t.Helper()
 	dir := t.TempDir()
-	r := &Run{Dir: dir, ID: filepath.Base(dir), Created: time.Now(), Question: "What about A & B? 'quotes' \"double\" %PATH% $HOME\n第二行", Mode: mode, Host: "agy", Timeout: 3, Results: map[string]Result{}}
+	r := &Run{Assistants: names, Dir: dir, ID: filepath.Base(dir), Created: time.Now(), Question: "What about A & B? 'quotes' \"double\" %PATH% $HOME\n第二行", Mode: mode, Host: "agy", Timeout: 3, Results: map[string]Result{}}
 	if mode == "project" {
 		r.Workspace = t.TempDir()
 	}
@@ -323,7 +323,7 @@ func TestSetupAndHistory(t *testing.T) {
 	if err := a.setup(context.Background(), Options{Host: "agy"}); err != nil {
 		t.Fatal(err)
 	}
-	if readConfig().Host != "codex" {
+	if testConfig(t).Host != "codex" {
 		t.Fatal("host preference not saved")
 	}
 	r := testRun(t, "project")
@@ -339,6 +339,7 @@ func TestSetupAndHistory(t *testing.T) {
 }
 func TestLegacyAndMissingWorkspace(t *testing.T) {
 	d := t.TempDir()
+	_ = write(filepath.Join(d, "resume.sh"), "#!/bin/sh")
 	_ = write(filepath.Join(d, "query.txt"), "old question")
 	_ = write(filepath.Join(d, "mode.txt"), "general")
 	_ = write(filepath.Join(d, "workspace.txt"), filepath.Join(d, "gone"))
@@ -352,7 +353,7 @@ func TestLegacyAndMissingWorkspace(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer os.RemoveAll(r.Workspace)
-	if r.Results["claude"].State != "Ready" {
+	if strings.Join(r.Assistants, ",") != "claude" || r.Results["claude"].State != "Ready" {
 		t.Fatal(r.Results)
 	}
 	r.Mode = "project"
@@ -482,12 +483,12 @@ func TestAssistantSelection(t *testing.T) {
 	setup := func(input string) error {
 		a := &App{output: io.Discard}
 		fakeConsole(t, a, input)
-		return a.setup(ctx, Options{Host: readConfig().Host})
+		return a.setup(ctx, Options{Host: testConfig(t).Host})
 	}
 	if err := setup("n\ny\nn\n"); err != nil {
 		t.Fatal(err)
 	}
-	if c := readConfig(); c.Host != "codex" || strings.Join(c.Enabled, ",") != "codex" {
+	if c := testConfig(t); c.Host != "codex" || strings.Join(c.Enabled, ",") != "codex" {
 		t.Fatal(c)
 	}
 	if _, err := parse([]string{"--host", "agy", "q"}); err == nil {
@@ -529,5 +530,145 @@ func TestAssistantSelection(t *testing.T) {
 	}
 	if size(filepath.Join(capture, "claude.calls")) != 0 || strings.Count(read(filepath.Join(capture, "codex.calls")), "\n") != 1 {
 		t.Fatal("retry changed the original recipients")
+	}
+}
+
+func testConfig(t *testing.T) Config {
+	t.Helper()
+	cfg, err := readConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg
+}
+
+func TestBrokenPreferencesBlockDispatchButAllowRepair(t *testing.T) {
+	helpers(t)
+	if err := os.MkdirAll(filepath.Dir(configFile()), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range []string{`{"enabled":[`, `{"enabled":[]}`, `{"enabled":null}`, `{"enabled":["typo"]}`, `{"enabled":["claude","typo"]}`, `{}`, `{"host":"agy","enable":["agy"]}`} {
+		if err := write(configFile(), raw); err != nil {
+			t.Fatal(err)
+		}
+		for _, cmd := range []string{"ask", "retry", "resume", "doctor"} {
+			if _, err := parse([]string{cmd}); err == nil {
+				t.Fatalf("%s accepted %s", cmd, raw)
+			}
+		}
+	}
+	o, err := parse([]string{"setup"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &App{output: io.Discard}
+	fakeConsole(t, a, "\ny\n\n")
+	if err = a.run(context.Background(), o); err != nil {
+		t.Fatal(err)
+	}
+	if c := testConfig(t); strings.Join(c.Enabled, ",") != "codex" {
+		t.Fatal(c)
+	}
+	if err = write(configFile(), `{"host":"claude"}`); err != nil {
+		t.Fatal(err)
+	}
+	if c := testConfig(t); len(c.Enabled) != 3 || c.Host != "claude" {
+		t.Fatal(c)
+	}
+}
+
+func TestSetupCanSelectDisabledHost(t *testing.T) {
+	helpers(t)
+	if err := saveJSON(configFile(), Config{Host: "codex", Enabled: []string{"codex"}}); err != nil {
+		t.Fatal(err)
+	}
+	o, err := parse([]string{"setup", "--host", "claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &App{output: io.Discard}
+	fakeConsole(t, a, "\n\n\n\n")
+	if err = a.run(context.Background(), o); err != nil {
+		t.Fatal(err)
+	}
+	if c := testConfig(t); c.Host != "claude" || len(c.Enabled) != 2 {
+		t.Fatal(c)
+	}
+}
+
+func TestSavedChatCannotReachNewAssistant(t *testing.T) {
+	capture := helpers(t)
+	r := testRun(t, "general")
+	r.Assistants = []string{"codex"}
+	r.Host = "codex"
+	r.Results["codex"] = Result{Agent: "codex", Bytes: 10}
+	if err := saveRun(r); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveJSON(configFile(), Config{Host: "claude", Enabled: []string{"claude"}}); err != nil {
+		t.Fatal(err)
+	}
+	a := &App{output: io.Discard}
+	fakeConsole(t, a, "\n")
+	for _, cmd := range []string{"retry", "resume"} {
+		for _, explicit := range []bool{false, true} {
+			o := Options{Command: cmd, Args: []string{r.Dir}, Host: "claude", HostSet: explicit}
+			if err := a.run(context.Background(), o); err == nil {
+				t.Fatal("unexpected handoff", cmd)
+			}
+		}
+	}
+	if err := saveJSON(configFile(), Config{Host: "claude", Enabled: []string{"claude", "codex"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.run(context.Background(), Options{Command: "resume", Args: []string{r.Dir}, Host: "claude"}); err != nil {
+		t.Fatal(err)
+	}
+	if size(filepath.Join(capture, "claude.invoked")) != 0 || size(filepath.Join(capture, "codex.calls")) == 0 {
+		t.Fatal("wrong host")
+	}
+}
+
+func TestCorruptHistoryNeverDispatches(t *testing.T) {
+	capture := helpers(t)
+	base := t.TempDir()
+	older := testRun(t, "general")
+	older.Created = time.Now().Add(-time.Hour)
+	older.Dir = filepath.Join(base, "older")
+	if err := saveRun(older); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(base, "latest-broken")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []string{"query.txt", "codex.status"} {
+		if err := write(filepath.Join(dir, file), "0"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := &App{output: io.Discard}
+	fakeConsole(t, a, "\n")
+	for _, raw := range []string{"absent", `{"mode":"general"}`, `{"mode":"general","assistants":null}`, `{"mode":"general","assistants":[]}`, `{"mode":"general","assistants":["codex","unknown"]}`, `{"mode":"general","assistants":["agy","agy"]}`, "{"} {
+		if raw != "absent" {
+			if err := write(filepath.Join(dir, "run.json"), raw); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, cmd := range []string{"resume", "retry"} {
+			for _, id := range []string{dir, "latest"} {
+				if err := a.run(context.Background(), Options{Command: cmd, Args: []string{id}, Base: base, Host: "agy"}); err == nil {
+					t.Fatalf("%s %s accepted %s", cmd, id, raw)
+				}
+			}
+		}
+	}
+	for _, n := range names {
+		if size(filepath.Join(capture, n+".invoked")) > 0 {
+			t.Fatalf("contacted %s", n)
+		}
+	}
+	if _, err := findRun(base, "older"); err != nil {
+		t.Fatal(err)
 	}
 }

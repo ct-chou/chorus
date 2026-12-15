@@ -47,7 +47,15 @@ setting. All three start enabled. Choose at least one. Only enabled assistants
 receive new questions, appear as host options, or get checked by `doctor`.
 A single assistant automatically hosts the chat. Saved answers remain available
 when you disable an assistant. A retry only contacts assistants originally asked
-that are still enabled and have a missing or failed answer.
+that are still enabled and have a missing or failed answer. The same original
+recipient restriction applies to discussion hosts on resume and retry, including
+fallbacks and explicit host choices. If none remain enabled, use `chorus setup`
+to re-enable an original assistant.
+
+If saved settings are unreadable or contain an invalid assistant list, Chorus
+stops before sending questions. Run `chorus setup` to repair them. During repair
+all assistants start off. Use `chorus setup --host claude` to preselect Claude
+as enabled and make it the suggested host. You can change the selection before saving.
 
 `chorus setup` checks installation and sign-in, offers each official login flow,
 and saves your preferred discussion host. It displays installation guidance for
@@ -146,6 +154,14 @@ belongs to the host CLI. `retry` asks only assistants with failed or empty answe
 Before overwriting their current answer files, it archives the previous attempt.
 No answers are automatically deleted. `--no-interactive` disables login/recovery
 prompts and chat handoff, so it also works in CI or without a terminal.
+
+If history marks a discussion unavailable, Chorus cannot verify its saved data.
+Retry and resume stop before contacting assistants. You can still read the
+saved text files directly or open another discussion by ID. Restore the original
+`run.json` from backup if available. Early Go runs without an assistant list
+also require a verified list before reopening. For Bash runs without JSON,
+Chorus requires a regular `resume.sh` file and uses only assistants with valid
+status files. It never executes the script.
 
 Each run contains:
 
