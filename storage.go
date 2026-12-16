@@ -239,6 +239,9 @@ var (
 
 const deletingPrefix = ".deleting-"
 
+// removeAll is replaced in tests to simulate a briefly locked file.
+var removeAll = os.RemoveAll
+
 // runDirIn returns the folder of saved question id directly inside base. It
 // rejects anything that could name a path elsewhere or a hidden folder.
 func runDirIn(base, id string) (string, error) {
@@ -278,7 +281,14 @@ func deleteRun(base, id string) error {
 	if err := os.Rename(dir, hidden); err != nil {
 		return errRunLocked
 	}
-	_ = os.RemoveAll(hidden) // leftovers are retried by cleanupDeleted
+	// Antivirus or indexing can hold a file briefly on Windows. Anything
+	// still left is hidden from history and retried by cleanupDeleted.
+	for attempt := 0; attempt < 5; attempt++ {
+		if removeAll(hidden) == nil {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
 	if ownTempWorkspace(workspace) {
 		_ = os.RemoveAll(workspace)
 	}

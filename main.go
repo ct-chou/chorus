@@ -333,6 +333,13 @@ func (a *App) deleteCommand(o Options) error {
 		a.say("Kept.")
 		return nil
 	}
+	if handled, err := deleteViaUI(o.Base, id); handled {
+		if err != nil {
+			return err
+		}
+		a.say("Deleted.")
+		return nil
+	}
 	cleanupDeleted(o.Base)
 	if err := deleteRun(o.Base, id); err != nil {
 		return err

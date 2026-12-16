@@ -953,3 +953,27 @@ func TestDeleteCommand(t *testing.T) {
 		t.Fatalf("%+v %v", o, err)
 	}
 }
+
+// Antivirus or indexing can briefly lock a file on Windows; removal retries.
+func TestDeleteRunRetriesRemoval(t *testing.T) {
+	base := t.TempDir()
+	r := savedRun(t, base, "general")
+	calls := 0
+	orig := removeAll
+	removeAll = func(p string) error {
+		if strings.HasPrefix(filepath.Base(p), deletingPrefix) {
+			calls++
+			if calls < 3 {
+				return errors.New("file in use")
+			}
+		}
+		return orig(p)
+	}
+	t.Cleanup(func() { removeAll = orig })
+	if err := deleteRun(base, r.ID); err != nil {
+		t.Fatal(err)
+	}
+	if leftovers, _ := filepath.Glob(filepath.Join(base, deletingPrefix+"*")); len(leftovers) != 0 || calls < 3 {
+		t.Fatalf("leftovers %v after %d attempts", leftovers, calls)
+	}
+}
