@@ -1149,6 +1149,7 @@ func TestDeleteCommandUsesRunningUI(t *testing.T) {
 		t.Fatalf("cancel: %d", code)
 	}
 	waitJobDone(t, ts, token, id)
+	a = &App{output: &out} // fakeConsole closes only the latest input file
 	fakeConsole(t, a, "y\n")
 	if err := a.run(context.Background(), Options{Command: "delete", Args: []string{id}, Base: base, Host: "agy", Mode: "general"}); err != nil || exists(filepath.Join(base, id)) {
 		t.Fatalf("delete after stop: %v", err)
