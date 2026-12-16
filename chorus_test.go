@@ -67,7 +67,13 @@ func fakeAgent(name string) int {
 		return 0
 	}
 	cwd, _ := os.Getwd()
-	b, _ := json.Marshal(map[string]any{"args": args, "cwd": cwd, "start": time.Now().UnixNano()})
+	stdinText := ""
+	if fi, err := os.Stdin.Stat(); err == nil && fi.Mode()&os.ModeNamedPipe != 0 {
+		if sb, err := io.ReadAll(os.Stdin); err == nil {
+			stdinText = string(sb)
+		}
+	}
+	b, _ := json.Marshal(map[string]any{"args": args, "stdin": stdinText, "cwd": cwd, "start": time.Now().UnixNano()})
 	f, _ := os.OpenFile(filepath.Join(dir, name+".calls"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
 	fmt.Fprintln(f, string(b))
 	f.Close()
@@ -1014,6 +1020,74 @@ func TestRenameCommand(t *testing.T) {
 	wantCollapsed := strings.Join(strings.Fields(origQuestion), " ")
 	if out, err := run("history"); err != nil || !strings.Contains(out, wantCollapsed) {
 		t.Fatalf("history after reset: %q %v", out, err)
+	}
+}
+
+func TestLargePromptOverflowHandling(t *testing.T) {
+	capture := helpers(t)
+	origGOOS := argvPromptGOOS
+	argvPromptGOOS = "windows"
+	t.Cleanup(func() { argvPromptGOOS = origGOOS })
+
+	if !promptFitsArgv("windows", strings.Repeat("a", maxWindowsPromptUTF16)) {
+		t.Fatal("exact Windows limit should fit inline")
+	}
+	if promptFitsArgv("windows", strings.Repeat("a", maxWindowsPromptUTF16+1)) {
+		t.Fatal("over Windows limit should overflow")
+	}
+	if promptFitsArgv("windows", strings.Repeat(`"`, maxWindowsPromptUTF16/2+1)) {
+		t.Fatal("Windows quote escaping margin should trigger overflow")
+	}
+	if promptFitsArgv("linux", strings.Repeat("a", maxUnixPromptBytes+1)) {
+		t.Fatal("over Unix limit should overflow")
+	}
+
+	r := testRun(t, "general")
+	r.Question = "BEGIN-" + strings.Repeat("context ", 3200) + "-END"
+	fullPrompt := questionPrompt(r)
+	if promptFitsArgv("windows", fullPrompt) {
+		t.Fatalf("test prompt should exceed Windows inline budget (len=%d)", len(fullPrompt))
+	}
+
+	for _, n := range names {
+		c := runAgent(context.Background(), r, n)
+		if c.err != nil || c.result.Code != 0 {
+			t.Fatalf("%s failed: err=%v result=%+v", n, c.err, c.result)
+		}
+		var call struct {
+			Args  []string
+			Stdin string
+		}
+		if err := json.Unmarshal([]byte(strings.TrimSpace(read(filepath.Join(capture, n+".calls")))), &call); err != nil {
+			t.Fatal(err)
+		}
+		switch n {
+		case "claude":
+			if call.Stdin != fullPrompt {
+				t.Fatalf("claude did not receive full prompt on stdin (got %d bytes, want %d)", len(call.Stdin), len(fullPrompt))
+			}
+			for _, a := range call.Args {
+				if strings.Contains(a, "BEGIN-") {
+					t.Fatalf("claude overflow prompt leaked into argv: %v", call.Args)
+				}
+			}
+		case "codex":
+			if len(call.Args) == 0 || call.Args[len(call.Args)-1] != "-" {
+				t.Fatalf("codex overflow should pass '-' arg, got %v", call.Args)
+			}
+			if call.Stdin != fullPrompt {
+				t.Fatalf("codex did not receive full prompt on stdin (got %d bytes, want %d)", len(call.Stdin), len(fullPrompt))
+			}
+		case "agy":
+			promptPath := filepath.Join(r.Dir, "agy-prompt.txt")
+			if got := read(promptPath); got != fullPrompt {
+				t.Fatalf("agy-prompt.txt mismatch (got %d bytes, want %d)", len(got), len(fullPrompt))
+			}
+			joined := strings.Join(call.Args, " ")
+			if !strings.Contains(joined, "--add-dir "+r.Dir) || !strings.Contains(joined, promptPath) {
+				t.Fatalf("agy overflow args missing --add-dir or prompt path: %v", call.Args)
+			}
+		}
 	}
 }
 

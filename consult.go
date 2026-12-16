@@ -58,7 +58,7 @@ func runAgent(ctx context.Context, r *Run, name string) completed {
 	if name == "agy" {
 		_ = write(filepath.Join(r.Dir, "agy.log"), "")
 	}
-	cmd, err := agentCommand(name, printArgs(name, r.Mode, questionPrompt(r), r.Dir, r.Timeout)...)
+	cmd, err := printCommand(name, r.Mode, questionPrompt(r), r.Dir, r.Timeout)
 	code := 127
 	if err == nil {
 		cmd.Dir = r.Workspace
