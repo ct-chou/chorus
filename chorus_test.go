@@ -939,8 +939,9 @@ func TestDeleteCommand(t *testing.T) {
 	if _, err := run("y\n", Options{Args: []string{r.ID}, NoInteractive: true}); err == nil || !strings.Contains(err.Error(), "needs confirmation") || !exists(r.Dir) {
 		t.Fatalf("--no-interactive: %v (exists %t)", err, exists(r.Dir))
 	}
-	if _, err := run("y\n", Options{Args: []string{r.Dir}}); err == nil || !exists(r.Dir) {
-		t.Fatalf("a path must be refused: %v", err)
+	elsewhere := savedRun(t, t.TempDir(), "general")
+	if _, err := run("y\n", Options{Args: []string{elsewhere.Dir}}); err == nil || !strings.Contains(err.Error(), "only deletes questions in") || !exists(elsewhere.Dir) {
+		t.Fatalf("a path outside the storage folder must be refused: %v", err)
 	}
 	if out, err := run("y\n", Options{Args: []string{"latest"}}); err != nil || !strings.Contains(out, "Deleted.") || exists(r.Dir) {
 		t.Fatalf("answering y: %q %v (exists %t)", out, err, exists(r.Dir))
@@ -1078,5 +1079,47 @@ func TestDeleteLatestDamagedAndExplains(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "kept by the assistants themselves") {
 		t.Fatalf("no note about terminal chats: %q", out.String())
+	}
+}
+
+func TestDeleteCommandDetails(t *testing.T) {
+	base := t.TempDir()
+	run := func(input string, o Options) (string, error) {
+		var out bytes.Buffer
+		a := &App{output: &out}
+		if input != "" {
+			fakeConsole(t, a, input)
+		}
+		o.Command, o.Base, o.Host, o.Mode = "delete", base, "agy", "general"
+		err := a.run(context.Background(), o)
+		return out.String(), err
+	}
+
+	// A mistyped ID says so, even without a terminal.
+	if _, err := run("", Options{Args: []string{"nope"}, NoInteractive: true}); err == nil || !strings.Contains(err.Error(), "no saved question nope") {
+		t.Fatalf("missing ID with --no-interactive: %v", err)
+	}
+
+	// Without a terminal, the error is about deleting, not resume.
+	r := savedRun(t, base, "general")
+	orig := openTerminal
+	openTerminal = func() (*os.File, *os.File, error) { return nil, nil, errors.New("no console") }
+	_, err := run("", Options{Args: []string{r.ID}})
+	openTerminal = orig
+	if err == nil || strings.Contains(err.Error(), "resume") || !strings.Contains(err.Error(), "delete needs confirmation") || !exists(r.Dir) {
+		t.Fatalf("no terminal: %v", err)
+	}
+
+	// The folder path Chorus prints after a question works, with or without
+	// a trailing separator; a hidden folder in storage does not.
+	if out, err := run("y\n", Options{Args: []string{r.Dir + string(filepath.Separator)}}); err != nil || !strings.Contains(out, "Deleted.") || exists(r.Dir) {
+		t.Fatalf("saved-answers path: %q %v", out, err)
+	}
+	hidden := filepath.Join(base, ".deleting-x")
+	if err := os.Mkdir(hidden, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run("y\n", Options{Args: []string{hidden}}); err == nil || !exists(hidden) {
+		t.Fatalf("hidden folder path: %v", err)
 	}
 }

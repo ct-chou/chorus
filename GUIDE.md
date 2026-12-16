@@ -226,8 +226,9 @@ prompts and chat handoff, so it also works in CI or without a terminal.
 
 In the browser, open a question and choose **Delete**, or choose **Select** above
 the history list, tick several questions, and choose **Delete selected**. In a
-terminal, `chorus delete RUN_ID` (or `latest`) shows the question and asks before
-deleting; it refuses with `--no-interactive`.
+terminal, `chorus delete RUN_ID` (or `latest`, or the "Saved answers:" folder path
+Chorus printed) shows the question and asks before deleting; it refuses with
+`--no-interactive`. It only deletes questions inside your Chorus storage folder.
 
 Deleting is permanent and can't be undone. It removes the question, every
 answer, retried attempts, the browser follow-up chat, and the question's working
