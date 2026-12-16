@@ -149,7 +149,13 @@
   /* Run view */
   .run-wrap { max-width: 1380px; margin: 0 auto; display: flex; flex-direction: column; gap: 20px; }
   .run-header { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 18px 20px; box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 10px; }
-  .run-question { margin: 0; font-size: 18px; font-weight: 650; line-height: 1.4; white-space: pre-wrap; word-break: break-word; }
+  .run-title-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+  .run-question { margin: 0; font-size: 18px; font-weight: 650; line-height: 1.4; white-space: pre-wrap; word-break: break-word; flex: 1; min-width: 0; }
+  .run-prompt-sub { margin: 0; font-size: 13.5px; color: var(--text-muted); line-height: 1.5; white-space: pre-wrap; word-break: break-word; }
+  .run-prompt-label { font-weight: 600; color: var(--text-faint); margin-right: 4px; }
+  .rename-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .rename-input { flex: 1; min-width: 200px; background: var(--surface-2); border: 1px solid var(--accent); border-radius: 9px; padding: 7px 11px; font-size: 16px; font-weight: 600; color: var(--text); outline: none; }
+  .rename-input:focus { background: var(--surface); }
   .run-meta-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
   .meta-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12.5px; color: var(--text-muted); }
   .tag { background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px; padding: 2px 8px; font-size: 12px; }
@@ -329,7 +335,17 @@
     search: '',
     showDiag: {},
     discussHost: '',
+    renamingRunId: null,
+    renameDraft: '',
+    renameSaving: false,
+    renameNeedsSelect: false,
   };
+
+  function runDisplayTitle(r) {
+    const title = String(r?.title || '').trim();
+    if (title) return title;
+    return String(r?.question || '').replace(/\s+/g, ' ').trim() || '(empty)';
+  }
 
   // Theme setup
   function applyTheme(t) {
@@ -665,7 +681,7 @@
     let prompt;
     if (ids.length === 1) {
       const r = (state.meta?.runs || []).find(x => x.id === ids[0]) || state.runDetail?.run || {};
-      let q = String(r.question || '(empty)').replace(/\s+/g, ' ').trim();
+      let q = runDisplayTitle(r);
       if (q.length > 80) q = q.slice(0, 80) + '…';
       prompt = `Delete "${q}"? ${DELETE_WARNING}`;
     } else {
@@ -780,7 +796,9 @@
     const runs = (state.meta?.runs || []).filter(r => {
       if (!state.search) return true;
       const q = state.search.toLowerCase();
-      return (r.question || '').toLowerCase().includes(q) || (r.id || '').toLowerCase().includes(q);
+      return (r.title || '').toLowerCase().includes(q)
+        || (r.question || '').toLowerCase().includes(q)
+        || (r.id || '').toLowerCase().includes(q);
     });
     if (runs.length === 0) {
       el.innerHTML = `<div class="history-empty">${state.search ? 'No matching discussions.' : 'No saved questions yet.'}</div>`;
@@ -793,7 +811,7 @@
         return `<span class="dot ${dotClassForResult(res, r.active && !res)}" title="${esc(n)}: ${esc(res?.state || (r.active ? 'Running' : 'Pending'))}"></span>`;
       }).join('');
       const modeLabel = r.mode === 'project' ? ' · project' : '';
-      const body = `<div class="history-q">${esc(r.question || '(empty)')}</div>
+      const body = `<div class="history-q">${esc(runDisplayTitle(r))}</div>
         <div class="history-meta">
           <span>${esc(formatDate(r.created))}${modeLabel}</span>
           <span class="dots">${dots}</span>
@@ -831,6 +849,9 @@
   }
 
   function renderComposer() {
+    state.renamingRunId = null;
+    state.renameDraft = '';
+    state.renameNeedsSelect = false;
     const cfg = state.meta?.config || { enabled: [], host: 'agy' };
     const enabled = cfg.enabled || [];
     if (!enabled.includes(state.composeHost)) state.composeHost = cfg.host || enabled[0] || 'agy';
@@ -958,6 +979,16 @@
     const prevDiscussVal = prevDiscussEl ? prevDiscussEl.value : '';
     const hadDiscussFocus = prevDiscussEl && document.activeElement === prevDiscussEl;
 
+    // Preserve active rename input across live polling re-renders
+    const isRenaming = state.renamingRunId === run.id;
+    const prevRenameEl = document.getElementById('renameInput');
+    const hadRenameFocus = prevRenameEl && document.activeElement === prevRenameEl;
+    const prevRenameStart = hadRenameFocus ? prevRenameEl.selectionStart : null;
+    const prevRenameEnd = hadRenameFocus ? prevRenameEl.selectionEnd : null;
+    if (isRenaming && prevRenameEl) {
+      state.renameDraft = prevRenameEl.value;
+    }
+
     let progressHTML = '';
     if (isActive) {
       let pills = '';
@@ -1056,10 +1087,27 @@
           </div>`;
         }).join('');
 
+    const hasCustomTitle = Boolean((run.title || '').trim());
+    const headerTitleHTML = isRenaming
+      ? `<form class="rename-form" id="renameForm">
+          <input type="text" class="rename-input" id="renameInput" maxlength="200" value="${esc(state.renameDraft)}" placeholder="Chat title (leave blank to use initial prompt)" aria-label="Chat title" ${state.renameSaving ? 'disabled' : ''}>
+          <button type="submit" class="primary-btn" id="saveRenameBtn" ${state.renameSaving ? 'disabled' : ''}>${state.renameSaving ? 'Saving…' : 'Save'}</button>
+          ${hasCustomTitle ? `<button type="button" class="secondary-btn" id="resetRenameBtn" ${state.renameSaving ? 'disabled' : ''} title="Reset title back to the initial prompt">Reset</button>` : ''}
+          <button type="button" class="secondary-btn" id="cancelRenameBtn" ${state.renameSaving ? 'disabled' : ''}>Cancel</button>
+        </form>`
+      : `<div class="run-title-row">
+          <h2 class="run-question" id="runTitleHeading" title="Double-click to rename">${esc(hasCustomTitle ? run.title : run.question)}</h2>
+          <button type="button" class="icon-btn" id="renameRunBtn" title="Rename this chat">Rename</button>
+        </div>`;
+    const promptSubHTML = hasCustomTitle
+      ? `<p class="run-prompt-sub"><span class="run-prompt-label">Prompt:</span>${esc(run.question)}</p>`
+      : '';
+
     document.getElementById('mainContent').innerHTML = `
       <div class="run-wrap">
         <section class="run-header">
-          <h2 class="run-question">${esc(run.question)}</h2>
+          ${headerTitleHTML}
+          ${promptSubHTML}
           <div class="run-meta-row">
             <div class="meta-tags">
               <span class="tag">${esc(formatDate(run.created))}</span>
@@ -1112,6 +1160,47 @@
     `;
 
     // Bind events
+    const startRename = () => {
+      const defaultDraft = (run.title || '').trim() || Array.from(String(run.question || '').replace(/\s+/g, ' ').trim()).slice(0, 200).join('');
+      state.renamingRunId = run.id;
+      state.renameDraft = defaultDraft;
+      state.renameNeedsSelect = true;
+      renderRun();
+    };
+    const renameBtn = document.getElementById('renameRunBtn');
+    if (renameBtn) renameBtn.onclick = startRename;
+    const titleHeading = document.getElementById('runTitleHeading');
+    if (titleHeading) titleHeading.ondblclick = startRename;
+    const renameForm = document.getElementById('renameForm');
+    const renameInput = document.getElementById('renameInput');
+    if (renameForm && renameInput) {
+      if (state.renameNeedsSelect) {
+        state.renameNeedsSelect = false;
+        renameInput.focus();
+        renameInput.select();
+      } else if (hadRenameFocus) {
+        renameInput.focus();
+        if (prevRenameStart !== null && prevRenameEnd !== null) {
+          renameInput.setSelectionRange(prevRenameStart, prevRenameEnd);
+        }
+      }
+      renameInput.oninput = () => { state.renameDraft = renameInput.value; };
+      renameInput.onkeydown = (e) => {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          cancelRename();
+        }
+      };
+      renameForm.onsubmit = (e) => {
+        e.preventDefault();
+        saveRename(run.id, renameInput.value);
+      };
+      const cancelRenameBtn = document.getElementById('cancelRenameBtn');
+      if (cancelRenameBtn) cancelRenameBtn.onclick = cancelRename;
+      const resetRenameBtn = document.getElementById('resetRenameBtn');
+      if (resetRenameBtn) resetRenameBtn.onclick = () => saveRename(run.id, '');
+    }
+
     document.querySelectorAll('[data-view]').forEach(btn => {
       btn.onclick = () => {
         state.viewMode = btn.dataset.view;
@@ -1208,6 +1297,45 @@
     }
   }
 
+  function cancelRename() {
+    if (state.renameSaving) return;
+    state.renamingRunId = null;
+    state.renameDraft = '';
+    state.renameNeedsSelect = false;
+    renderRun();
+  }
+
+  async function saveRename(id, rawTitle) {
+    if (state.renameSaving) return;
+    showError('');
+    state.renameSaving = true;
+    renderRun();
+    try {
+      const res = await api(`/api/runs/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        body: { title: rawTitle },
+      });
+      const saved = res.title || '';
+      if (state.runDetail?.run?.id === id) {
+        state.runDetail.run.title = saved;
+      }
+      const listItem = (state.meta?.runs || []).find(r => r.id === id);
+      if (listItem) listItem.title = saved;
+      state.renamingRunId = null;
+      state.renameDraft = '';
+      state.renameNeedsSelect = false;
+      state.renameSaving = false;
+      renderHistory();
+      renderRun();
+      showToast(saved ? 'Renamed' : 'Title reset');
+      refreshState();
+    } catch (err) {
+      state.renameSaving = false;
+      renderRun();
+      showError(err.message);
+    }
+  }
+
   async function cancelRun(id) {
     try {
       await api(`/api/runs/${encodeURIComponent(id)}/cancel`, { method: 'POST' });
@@ -1226,6 +1354,11 @@
 
   async function selectRun(id) {
     stopPolling();
+    if (state.selectedRunId !== id) {
+      state.renamingRunId = null;
+      state.renameDraft = '';
+      state.renameNeedsSelect = false;
+    }
     state.selectedRunId = id;
     state.showDiag = {};
     showError('');

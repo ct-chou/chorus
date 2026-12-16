@@ -179,8 +179,9 @@ A piped question or `--no-interactive` never opens the browser.
 `chorus ui` starts a loopback-only local HTTP server (`127.0.0.1`) protected by
 a random per-session token and opens Chorus in your web browser. It lets you
 compose questions in General or Project mode, watch answers arrive side by side
-or in tabs with rendered Markdown, retry missing answers, browse saved history,
-toggle assistants and host settings, and synthesize or ask follow-up questions
+or in tabs with rendered Markdown, retry missing answers, browse and rename
+saved chats (via **Rename** or double-clicking the chat title), toggle
+assistants and host settings, and synthesize or ask follow-up questions
 directly in the browser (saved in each run's `discussion.json`).
 
 Keep the window that started Chorus open while you use the browser. **Quit**
@@ -210,6 +211,8 @@ chorus resume
 chorus resume RUN_ID --host codex
 chorus retry
 chorus retry RUN_ID --timeout 180
+chorus rename RUN_ID "Custom title"
+chorus rename latest ""
 chorus delete RUN_ID
 chorus delete latest
 chorus --no-interactive "A question to save for later"

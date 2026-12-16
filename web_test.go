@@ -1209,10 +1209,167 @@ func TestDeleteDoesNotBlockUIAndCleansLeftovers(t *testing.T) {
 
 func TestDeletedQuestionIsNotFound(t *testing.T) {
 	ws, ts, _ := newTestWebServer(t)
-	for _, req := range [][2]string{{"GET", ""}, {"POST", "/retry"}, {"POST", "/discuss"}} {
+	for _, req := range [][2]string{{"GET", ""}, {"PATCH", ""}, {"POST", "/retry"}, {"POST", "/discuss"}} {
 		code, body := postStatus(t, ts, ws.token, req[0], "/api/runs/gone"+req[1])
 		if code != http.StatusNotFound || !strings.Contains(body, "This question no longer exists.") {
 			t.Fatalf("%s %s: %d %s", req[0], req[1], code, body)
 		}
+	}
+}
+
+func TestWebRenameRun(t *testing.T) {
+	ws, ts, base := newTestWebServer(t)
+	if err := os.MkdirAll(base, 0700); err != nil {
+		t.Fatal(err)
+	}
+	r := savedRun(t, base, "general")
+	origQuestion := r.Question
+
+	// Rename with whitespace normalization.
+	resp := apiReq(t, ts, ws.token, http.MethodPatch, "/api/runs/"+r.ID, map[string]string{"title": "  Reading\n habit   plan  "})
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		t.Fatalf("PATCH rename status %d: %s", resp.StatusCode, b)
+	}
+	var patchOut struct {
+		ID    string `json:"id"`
+		Title string `json:"title"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&patchOut); err != nil {
+		resp.Body.Close()
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if patchOut.ID != r.ID || patchOut.Title != "Reading habit plan" {
+		t.Fatalf("unexpected patch output: %+v", patchOut)
+	}
+
+	// Verify GET /api/runs/<id> returns custom title and preserves original question.
+	resp = apiReq(t, ts, ws.token, http.MethodGet, "/api/runs/"+r.ID, nil)
+	var detail struct {
+		Run Run `json:"run"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&detail); err != nil {
+		resp.Body.Close()
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if detail.Run.Title != "Reading habit plan" || detail.Run.Question != origQuestion {
+		t.Fatalf("detail mismatch: title=%q question=%q (want %q)", detail.Run.Title, detail.Run.Question, origQuestion)
+	}
+
+	// Verify /api/state exposes the custom title.
+	resp = apiReq(t, ts, ws.token, http.MethodGet, "/api/state", nil)
+	var st struct {
+		Runs []runListItem `json:"runs"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&st); err != nil {
+		resp.Body.Close()
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if len(st.Runs) != 1 || st.Runs[0].Title != "Reading habit plan" {
+		t.Fatalf("state runs mismatch: %+v", st.Runs)
+	}
+
+	// Reject titles longer than maxTitleRunes.
+	resp = apiReq(t, ts, ws.token, http.MethodPatch, "/api/runs/"+r.ID, map[string]string{"title": strings.Repeat("a", maxTitleRunes+1)})
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for overlong title, got %d", resp.StatusCode)
+	}
+
+	// Reset title with whitespace-only string.
+	resp = apiReq(t, ts, ws.token, http.MethodPatch, "/api/runs/"+r.ID, map[string]string{"title": "   "})
+	if resp.StatusCode != http.StatusOK {
+		resp.Body.Close()
+		t.Fatalf("reset title status: %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+	reloaded, err := loadRun(r.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.Title != "" || reloaded.Question != origQuestion {
+		t.Fatalf("after reset: title=%q question=%q", reloaded.Title, reloaded.Question)
+	}
+
+	// Corrupt run.json must not be overwritten by rename.
+	corruptDir := filepath.Join(base, "corrupt-run")
+	if err := os.MkdirAll(corruptDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	corruptPath := filepath.Join(corruptDir, "run.json")
+	if err := os.WriteFile(corruptPath, []byte("{bad json"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	resp = apiReq(t, ts, ws.token, http.MethodPatch, "/api/runs/corrupt-run", map[string]string{"title": "Fixed?"})
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for corrupt run, got %d", resp.StatusCode)
+	}
+	if got := read(corruptPath); got != "{bad json" {
+		t.Fatalf("corrupt run.json was modified: %q", got)
+	}
+}
+
+func TestWebRenamePreservedDuringActiveFanout(t *testing.T) {
+	helpers(t)
+	ws, ts, base := newTestWebServer(t)
+	t.Setenv("CHORUS_TEST_SLEEP", "claude")
+
+	id := askViaAPI(t, ts, ws.token, "Original prompt while streaming")
+	resp := apiReq(t, ts, ws.token, http.MethodPatch, "/api/runs/"+id, map[string]string{"title": "Renamed mid-flight"})
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		t.Fatalf("rename during fanout failed: %d %s", resp.StatusCode, b)
+	}
+	resp.Body.Close()
+
+	if code, _ := postStatus(t, ts, ws.token, "POST", "/api/runs/"+id+"/cancel"); code != http.StatusOK {
+		t.Fatalf("cancel: %d", code)
+	}
+	waitJobDone(t, ts, ws.token, id)
+
+	saved, err := loadRun(filepath.Join(base, id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Title != "Renamed mid-flight" {
+		t.Fatalf("title lost when fanout finished: got %q", saved.Title)
+	}
+	if saved.Question != "Original prompt while streaming" {
+		t.Fatalf("original question changed: got %q", saved.Question)
+	}
+}
+
+func TestRenameCommandUsesRunningUI(t *testing.T) {
+	helpers(t)
+	base := t.TempDir()
+	url, _, done := startTestUI(t, base)
+	defer quitTestUI(t, url, done)
+	addr, token, _ := strings.Cut(url, "/?token=")
+	ts := &httptest.Server{URL: addr}
+
+	r := savedRun(t, base, "general")
+	var out bytes.Buffer
+	a := &App{output: &out}
+	err := a.run(context.Background(), Options{Command: "rename", Args: []string{r.ID, "From", "CLI"}, Base: base, Host: "agy", Mode: "general"})
+	if err != nil || !strings.Contains(out.String(), "Renamed to: From CLI") {
+		t.Fatalf("rename via UI failed: %v %q", err, out.String())
+	}
+	resp := apiReq(t, ts, token, http.MethodGet, "/api/runs/"+r.ID, nil)
+	var detail struct {
+		Run Run `json:"run"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&detail); err != nil {
+		resp.Body.Close()
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if detail.Run.Title != "From CLI" {
+		t.Fatalf("UI did not reflect renamed title: %q", detail.Run.Title)
 	}
 }
