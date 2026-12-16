@@ -204,11 +204,15 @@ type App struct {
 }
 
 func (a *App) say(format string, args ...any) { fmt.Fprintf(a.output, format+"\n", args...) }
+
+// openTerminal is replaced in tests to simulate having no terminal.
+var openTerminal = console
+
 func (a *App) openConsole() error {
 	if a.in != nil {
 		return nil
 	}
-	in, out, err := console()
+	in, out, err := openTerminal()
 	if err != nil {
 		return fmt.Errorf("this action needs a terminal; saved answers can be reopened with chorus resume")
 	}
@@ -292,6 +296,23 @@ func runCommand(o Options) int {
 	return 0
 }
 
+// runIDFromPath returns the folder name of a question given by its full path.
+// The path must be directly inside the storage folder; the comparison uses the
+// folders themselves, so symlinks and letter case cannot point elsewhere.
+func runIDFromPath(base, path string) (string, error) {
+	outside := fmt.Errorf("chorus delete only deletes questions in %s", base)
+	abs, err := filepath.Abs(filepath.Clean(path))
+	if err != nil {
+		return "", outside
+	}
+	parent, err1 := os.Stat(filepath.Dir(abs))
+	storage, err2 := os.Stat(base)
+	if err1 != nil || err2 != nil || !os.SameFile(parent, storage) {
+		return "", outside
+	}
+	return filepath.Base(abs), nil
+}
+
 // deleteCommand permanently deletes one saved question after confirmation.
 func (a *App) deleteCommand(o Options) error {
 	if len(o.Args) != 1 {
@@ -308,16 +329,27 @@ func (a *App) deleteCommand(o Options) error {
 			return fmt.Errorf("no saved discussions yet")
 		}
 		id = filepath.Base(runs[0].Dir)
+	} else if filepath.IsAbs(id) || strings.ContainsAny(id, `/\`) {
+		// The "Saved answers:" path Chorus prints after a question.
+		folder, err := runIDFromPath(o.Base, id)
+		if err != nil {
+			return err
+		}
+		id = folder
 	}
 	dir, err := runDirIn(o.Base, id)
 	if err != nil {
 		return err
 	}
+	if st, err := os.Lstat(dir); err != nil || !st.IsDir() {
+		return fmt.Errorf("no saved question %s; see chorus history", id)
+	}
+	needsTerminal := fmt.Errorf("delete needs confirmation; run it in a terminal")
 	if o.NoInteractive {
-		return fmt.Errorf("delete needs confirmation; run it in a terminal")
+		return needsTerminal
 	}
 	if err := a.openConsole(); err != nil {
-		return err
+		return needsTerminal
 	}
 	r, err := loadRun(dir)
 	if err != nil {
