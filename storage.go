@@ -29,6 +29,7 @@ type Run struct {
 	Assistants []string          `json:"assistants,omitempty"`
 	ID         string            `json:"id"`
 	Created    time.Time         `json:"created"`
+	Title      string            `json:"title,omitempty"`
 	Question   string            `json:"question"`
 	Mode       string            `json:"mode"`
 	Host       string            `json:"host"`
@@ -36,6 +37,23 @@ type Run struct {
 	Timeout    int               `json:"timeout_seconds"`
 	Results    map[string]Result `json:"results"`
 	Dir        string            `json:"-"`
+}
+
+const maxTitleRunes = 200
+
+func normalizeTitle(raw string) (string, error) {
+	title := strings.Join(strings.Fields(raw), " ")
+	if len([]rune(title)) > maxTitleRunes {
+		return "", fmt.Errorf("title must be %d characters or fewer", maxTitleRunes)
+	}
+	return title, nil
+}
+
+func (r *Run) displayTitle() string {
+	if t := strings.Join(strings.Fields(r.Title), " "); t != "" {
+		return t
+	}
+	return r.Question
 }
 
 func baseDir() string {
@@ -150,6 +168,24 @@ func replaceJSON(path string, v any) error {
 	return os.Rename(tmp, path)
 }
 func saveRun(r *Run) error { return saveInRun(r.Dir, "run.json", r) }
+
+// renameRun updates a saved question's custom title in run.json without altering
+// its original prompt. Passing an empty or whitespace-only title clears it.
+func renameRun(dir, rawTitle string) (string, error) {
+	title, err := normalizeTitle(rawTitle)
+	if err != nil {
+		return "", err
+	}
+	r, err := loadRun(dir)
+	if err != nil {
+		return "", err
+	}
+	r.Title = title
+	if err := saveRun(r); err != nil {
+		return "", err
+	}
+	return title, nil
+}
 func size(path string) int64 {
 	st, err := os.Stat(path)
 	if err != nil {

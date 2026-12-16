@@ -321,6 +321,7 @@ func (s *webServer) handleIndex(w http.ResponseWriter, r *http.Request) {
 type runListItem struct {
 	ID         string            `json:"id"`
 	Created    time.Time         `json:"created"`
+	Title      string            `json:"title,omitempty"`
 	Question   string            `json:"question"`
 	Mode       string            `json:"mode"`
 	Host       string            `json:"host"`
@@ -374,6 +375,7 @@ func (s *webServer) handleState(w http.ResponseWriter, r *http.Request) {
 		items = append(items, runListItem{
 			ID:         run.ID,
 			Created:    run.Created,
+			Title:      strings.Join(strings.Fields(run.Title), " "),
 			Question:   q,
 			Mode:       run.Mode,
 			Host:       run.Host,
@@ -629,6 +631,8 @@ func (s *webServer) handleRuns(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodGet:
 			s.handleGetRun(w, id, dir)
+		case http.MethodPatch:
+			s.handleRenameRun(w, r, id, dir)
 		case http.MethodDelete:
 			s.handleDeleteRun(w, id)
 		default:
@@ -787,6 +791,53 @@ func (s *webServer) handleDiscussRun(w http.ResponseWriter, r *http.Request, id,
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"id": id, "host": host})
+}
+
+func (s *webServer) handleRenameRun(w http.ResponseWriter, r *http.Request, id, dir string) {
+	var req struct {
+		Title string `json:"title"`
+	}
+	if err := decodeJSON(r.Body, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if _, err := normalizeTitle(req.Title); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.mu.Lock()
+	var (
+		title string
+		err   error
+	)
+	if st, statErr := os.Lstat(dir); os.IsNotExist(statErr) || (statErr == nil && !st.IsDir()) {
+		err = errRunNotFound
+	} else if statErr != nil {
+		err = statErr
+	} else {
+		title, err = renameRun(dir, req.Title)
+	}
+	s.mu.Unlock()
+	if err != nil {
+		if errors.Is(err, errRunNotFound) {
+			writeJSONError(w, http.StatusNotFound, err.Error())
+			return
+		}
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"id": id, "title": title})
+}
+
+// saveFanoutRun persists updated fanout results while preserving any title
+// rename saved concurrently on disk.
+func (s *webServer) saveFanoutRun(run *Run) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if current, err := loadRun(run.Dir); err == nil {
+		run.Title = current.Title
+	}
+	return saveRun(run)
 }
 
 func (s *webServer) handleCancelRun(w http.ResponseWriter, id string) {
@@ -979,7 +1030,7 @@ func (s *webServer) startFanoutJob(run *Run, agents []string, kind string) error
 					st.Progress = c.result.State
 				}
 				job.mu.Unlock()
-				_ = saveRun(run)
+				_ = s.saveFanoutRun(run)
 			case <-ticker.C:
 				job.mu.Lock()
 				for _, n := range agents {
@@ -1005,7 +1056,7 @@ func (s *webServer) startFanoutJob(run *Run, agents []string, kind string) error
 		}
 
 		if firstErr == nil {
-			if err := saveRun(run); err != nil {
+			if err := s.saveFanoutRun(run); err != nil {
 				firstErr = err
 			} else if err := writeSummary(run); err != nil {
 				firstErr = err
@@ -1344,6 +1395,48 @@ func deleteViaUI(base, id string) (handled bool, err error) {
 		return true, errors.New(out.Error)
 	default:
 		return true, fmt.Errorf("delete failed: %s", resp.Status)
+	}
+}
+
+// renameViaUI asks a running browser UI on the same storage folder to rename
+// id so concurrent fan-out saves preserve the new title. handled is false when
+// no UI is running.
+func renameViaUI(base, id, title string) (handled bool, saved string, err error) {
+	page, ok := runningUI(base)
+	if !ok {
+		return false, "", nil
+	}
+	addr, token, _ := strings.Cut(page, "/?token=")
+	payload, err := json.Marshal(map[string]string{"title": title})
+	if err != nil {
+		return true, "", err
+	}
+	req, err := http.NewRequest(http.MethodPatch, addr+"/api/runs/"+url.PathEscape(id), bytes.NewReader(payload))
+	if err != nil {
+		return true, "", err
+	}
+	req.Header.Set("X-Chorus-Token", token)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	if err != nil {
+		return true, "", err
+	}
+	defer resp.Body.Close()
+	var out struct {
+		Title string `json:"title"`
+		Error string `json:"error"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	if resp.StatusCode == http.StatusOK {
+		return true, out.Title, nil
+	}
+	switch {
+	case resp.StatusCode == http.StatusNotFound:
+		return true, "", errRunNotFound
+	case out.Error != "":
+		return true, "", errors.New(out.Error)
+	default:
+		return true, "", fmt.Errorf("rename failed: %s", resp.Status)
 	}
 }
 

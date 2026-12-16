@@ -37,6 +37,7 @@ const usage = `Chorus — your assistants, one conversation.
   chorus history                    Browse saved questions and dates
   chorus resume [ID|latest]          Discuss saved answers without querying again
   chorus retry [ID|latest]           Retry only failed/missing answers, then discuss
+  chorus rename ID|latest "Title"    Rename a saved chat (use "" to reset)
   chorus delete ID|latest            Permanently delete a saved question
   chorus ui                         Open the browser UI (options: --port, --no-open)
   chorus install                    Copy this executable into your user bin folder
@@ -101,7 +102,7 @@ func parse(args []string) (Options, error) {
 	explicit := false
 	if len(args) > 0 {
 		switch args[0] {
-		case "help", "quickstart", "ask", "setup", "doctor", "login", "history", "resume", "retry", "delete", "install", "ui":
+		case "help", "quickstart", "ask", "setup", "doctor", "login", "history", "resume", "retry", "rename", "delete", "install", "ui":
 			o.Command = args[0]
 			args = args[1:]
 			explicit = true
@@ -299,8 +300,8 @@ func runCommand(o Options) int {
 // runIDFromPath returns the folder name of a question given by its full path.
 // The path must be directly inside the storage folder; the comparison uses the
 // folders themselves, so symlinks and letter case cannot point elsewhere.
-func runIDFromPath(base, path string) (string, error) {
-	outside := fmt.Errorf("chorus delete only deletes questions in %s", base)
+func runIDFromPath(base, path, action string) (string, error) {
+	outside := fmt.Errorf("chorus %s only %ss questions in %s", action, action, base)
 	abs, err := filepath.Abs(filepath.Clean(path))
 	if err != nil {
 		return "", outside
@@ -313,29 +314,80 @@ func runIDFromPath(base, path string) (string, error) {
 	return filepath.Base(abs), nil
 }
 
+// resolveRunID turns a question ID, "latest", or saved folder path into a
+// validated run ID directly inside base.
+func resolveRunID(base, raw, action string) (string, error) {
+	id := raw
+	if id == "latest" {
+		runs, err := listRuns(base)
+		if err != nil {
+			return "", err
+		}
+		if len(runs) == 0 {
+			return "", fmt.Errorf("no saved discussions yet")
+		}
+		id = filepath.Base(runs[0].Dir)
+	} else if filepath.IsAbs(id) || strings.ContainsAny(id, `/\`) {
+		folder, err := runIDFromPath(base, id, action)
+		if err != nil {
+			return "", err
+		}
+		id = folder
+	}
+	return id, nil
+}
+
+// renameCommand updates or clears the custom title of one saved chat.
+func (a *App) renameCommand(o Options) error {
+	if len(o.Args) < 2 {
+		return fmt.Errorf(`rename needs a question ID (or latest) and a new title (use "" to reset)`)
+	}
+	rawTitle := strings.Join(o.Args[1:], " ")
+	if _, err := normalizeTitle(rawTitle); err != nil {
+		return err
+	}
+	id, err := resolveRunID(o.Base, o.Args[0], "rename")
+	if err != nil {
+		return err
+	}
+	dir, err := runDirIn(o.Base, id)
+	if err != nil {
+		return err
+	}
+	if st, err := os.Lstat(dir); err != nil || !st.IsDir() {
+		return fmt.Errorf("no saved question %s; see chorus history", id)
+	}
+	if handled, saved, err := renameViaUI(o.Base, id, rawTitle); handled {
+		if err != nil {
+			return err
+		}
+		if saved == "" {
+			a.say("Title reset.")
+		} else {
+			a.say("Renamed to: %s", saved)
+		}
+		return nil
+	}
+	saved, err := renameRun(dir, rawTitle)
+	if err != nil {
+		return err
+	}
+	if saved == "" {
+		a.say("Title reset.")
+	} else {
+		a.say("Renamed to: %s", saved)
+	}
+	return nil
+}
+
 // deleteCommand permanently deletes one saved question after confirmation.
 func (a *App) deleteCommand(o Options) error {
 	if len(o.Args) != 1 {
 		return fmt.Errorf("delete needs a question ID or latest")
 	}
-	id := o.Args[0]
-	if id == "latest" {
-		// Damaged questions are listed too, so the newest can be deleted.
-		runs, err := listRuns(o.Base)
-		if err != nil {
-			return err
-		}
-		if len(runs) == 0 {
-			return fmt.Errorf("no saved discussions yet")
-		}
-		id = filepath.Base(runs[0].Dir)
-	} else if filepath.IsAbs(id) || strings.ContainsAny(id, `/\`) {
-		// The "Saved answers:" path Chorus prints after a question.
-		folder, err := runIDFromPath(o.Base, id)
-		if err != nil {
-			return err
-		}
-		id = folder
+	id, err := resolveRunID(o.Base, o.Args[0], "delete")
+	if err != nil {
+		return err
 	}
 	dir, err := runDirIn(o.Base, id)
 	if err != nil {
@@ -360,7 +412,7 @@ func (a *App) deleteCommand(o Options) error {
 			return errRunNotFound
 		}
 	}
-	q := []rune(strings.Join(strings.Fields(r.Question), " "))
+	q := []rune(strings.Join(strings.Fields(r.displayTitle()), " "))
 	if len(q) > 90 {
 		q = append(q[:90], '…')
 	}
@@ -428,6 +480,8 @@ func (a *App) run(ctx context.Context, o Options) error {
 			return fmt.Errorf("login requires an interactive terminal")
 		}
 		return a.login(ctx, o.Args[0], o.Device)
+	case "rename":
+		return a.renameCommand(o)
 	case "delete":
 		return a.deleteCommand(o)
 	case "history":
@@ -440,7 +494,7 @@ func (a *App) run(ctx context.Context, o Options) error {
 			return nil
 		}
 		for _, r := range runs {
-			q := strings.Join(strings.Fields(r.Question), " ")
+			q := strings.Join(strings.Fields(r.displayTitle()), " ")
 			rr := []rune(q)
 			if len(rr) > 90 {
 				q = string(rr[:90]) + "…"

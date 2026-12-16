@@ -958,6 +958,65 @@ func TestDeleteCommand(t *testing.T) {
 	}
 }
 
+func TestRenameCommand(t *testing.T) {
+	helpers(t)
+	base := t.TempDir()
+	r := savedRun(t, base, "general")
+	origQuestion := r.Question
+
+	run := func(cmd string, args ...string) (string, error) {
+		var out bytes.Buffer
+		a := &App{output: &out}
+		err := a.run(context.Background(), Options{Command: cmd, Args: args, Base: base, Host: "agy", Mode: "general"})
+		return out.String(), err
+	}
+
+	if o, err := parse([]string{"rename", "latest", "My", "Chat"}); err != nil || o.Command != "rename" || len(o.Args) != 3 {
+		t.Fatalf("parse rename: %+v %v", o, err)
+	}
+	if _, err := run("rename", r.ID); err == nil {
+		t.Fatal("rename without title must fail")
+	}
+	elsewhere := savedRun(t, t.TempDir(), "general")
+	if _, err := run("rename", elsewhere.Dir, "Sneaky"); err == nil || !strings.Contains(err.Error(), "only renames questions in") {
+		t.Fatalf("outside path must be refused: %v", err)
+	}
+
+	if out, err := run("rename", "latest", "Reading", "habit"); err != nil || !strings.Contains(out, "Renamed to: Reading habit") {
+		t.Fatalf("rename latest: %q %v", out, err)
+	}
+	if out, err := run("history"); err != nil || !strings.Contains(out, "Reading habit") {
+		t.Fatalf("history did not display custom title: %q %v", out, err)
+	}
+	loaded, err := loadRun(r.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Title != "Reading habit" || loaded.Question != origQuestion {
+		t.Fatalf("loaded run mismatch: title=%q question=%q", loaded.Title, loaded.Question)
+	}
+
+	// Delete confirmation preview should display the custom title.
+	var delOut bytes.Buffer
+	a := &App{output: &delOut}
+	fakeConsole(t, a, "n\n")
+	if err := a.run(context.Background(), Options{Command: "delete", Args: []string{r.ID}, Base: base, Host: "agy", Mode: "general"}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(delOut.String(), "Reading habit") {
+		t.Fatalf("delete confirmation did not show custom title: %q", delOut.String())
+	}
+
+	// Resetting with empty title restores original prompt display.
+	if out, err := run("rename", r.ID, ""); err != nil || !strings.Contains(out, "Title reset.") {
+		t.Fatalf("reset title: %q %v", out, err)
+	}
+	wantCollapsed := strings.Join(strings.Fields(origQuestion), " ")
+	if out, err := run("history"); err != nil || !strings.Contains(out, wantCollapsed) {
+		t.Fatalf("history after reset: %q %v", out, err)
+	}
+}
+
 // Antivirus or indexing can briefly lock a file on Windows; removal retries.
 func TestDeleteRunRetriesRemoval(t *testing.T) {
 	base := t.TempDir()
