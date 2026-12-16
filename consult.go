@@ -195,9 +195,14 @@ func (a *App) showSummary(r *Run) {
 	a.say("Reopen with: chorus resume %s", r.ID)
 }
 func archiveAttempt(r *Run, name string) error {
-	d := filepath.Join(r.Dir, "attempts", time.Now().UTC().Format("20060102T150405.000000000Z"), name)
-	if err := os.MkdirAll(d, 0700); err != nil {
-		return err
+	// Create each level separately so a deleted question is never recreated.
+	attempts := filepath.Join(r.Dir, "attempts")
+	stamp := filepath.Join(attempts, time.Now().UTC().Format("20060102T150405.000000000Z"))
+	d := filepath.Join(stamp, name)
+	for _, level := range []string{attempts, stamp, d} {
+		if err := os.Mkdir(level, 0700); err != nil && !os.IsExist(err) {
+			return err
+		}
 	}
 	files := []string{name + ".md", name + ".err", name + ".status"}
 	if name == "agy" {

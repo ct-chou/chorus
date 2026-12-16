@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -678,6 +679,9 @@ func TestCorruptHistoryNeverDispatches(t *testing.T) {
 	older := testRun(t, "general")
 	older.Created = time.Now().Add(-time.Hour)
 	older.Dir = filepath.Join(base, "older")
+	if err := os.Mkdir(older.Dir, 0700); err != nil { // saves never create a question folder
+		t.Fatal(err)
+	}
 	if err := saveRun(older); err != nil {
 		t.Fatal(err)
 	}
@@ -781,5 +785,298 @@ func TestStopSignalsShutDownCleanly(t *testing.T) {
 				t.Fatalf("%s: exit %d, output %q", sig, code, rest)
 			}
 		})
+	}
+}
+
+// savedRun creates a saved question directly inside base, as the CLI and UI do.
+func savedRun(t *testing.T, base, mode string) *Run {
+	t.Helper()
+	r := testRun(t, mode)
+	dir := filepath.Join(base, r.ID)
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	r.Dir = dir
+	if err := write(filepath.Join(dir, "query.txt"), r.Question); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveRun(r); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func exists(path string) bool { _, err := os.Stat(path); return err == nil }
+
+func TestDeleteRunRemovesQuestionAndTempWorkspace(t *testing.T) {
+	base := t.TempDir()
+	r := savedRun(t, base, "general")
+	if !exists(r.Workspace) {
+		t.Fatal("test setup: no temp workspace")
+	}
+	if err := deleteRun(base, r.ID); err != nil {
+		t.Fatal(err)
+	}
+	if exists(r.Dir) || exists(r.Workspace) {
+		t.Fatalf("left behind: dir %t, workspace %t", exists(r.Dir), exists(r.Workspace))
+	}
+	if runs, err := listRuns(base); err != nil || len(runs) != 0 {
+		t.Fatalf("history still lists %d: %v", len(runs), err)
+	}
+	if err := deleteRun(base, r.ID); !errors.Is(err, errRunNotFound) {
+		t.Fatalf("second delete: %v", err)
+	}
+}
+
+func TestDeleteRunKeepsProjectWorkspace(t *testing.T) {
+	base := t.TempDir()
+	r := savedRun(t, base, "project")
+	keep := filepath.Join(r.Workspace, "main.go")
+	if err := write(keep, "package main"); err != nil {
+		t.Fatal(err)
+	}
+	if err := deleteRun(base, r.ID); err != nil {
+		t.Fatal(err)
+	}
+	if exists(r.Dir) || !exists(keep) {
+		t.Fatalf("dir gone %t, project file kept %t", !exists(r.Dir), exists(keep))
+	}
+}
+
+func TestDeleteRunRejectsUnsafeIDs(t *testing.T) {
+	parent := t.TempDir()
+	base := filepath.Join(parent, "runs")
+	if err := os.Mkdir(base, 0700); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(parent, "x")
+	if err := os.Mkdir(outside, 0700); err != nil {
+		t.Fatal(err)
+	}
+	hidden := filepath.Join(base, ".deleting-x")
+	if err := os.Mkdir(hidden, 0700); err != nil {
+		t.Fatal(err)
+	}
+	r := savedRun(t, base, "general")
+	for _, id := range []string{"", ".", "..", "../x", ".deleting-x", outside, "a/b", `a\b`} {
+		if err := deleteRun(base, id); err == nil {
+			t.Fatalf("%q was accepted", id)
+		}
+	}
+	if !exists(outside) || !exists(hidden) || !exists(r.Dir) {
+		t.Fatalf("something was deleted: outside %t hidden %t run %t", exists(outside), exists(hidden), exists(r.Dir))
+	}
+}
+
+func TestDeleteRunRenameFailureKeepsEverything(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Getuid() == 0 {
+		t.Skip("needs Unix directory permissions as a normal user")
+	}
+	base := t.TempDir()
+	r := savedRun(t, base, "general")
+	if err := os.Chmod(base, 0500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(base, 0700) })
+	if err := deleteRun(base, r.ID); !errors.Is(err, errRunLocked) {
+		t.Fatalf("got %v", err)
+	}
+	if runs, _ := listRuns(base); len(runs) != 1 || !exists(r.Workspace) {
+		t.Fatalf("question or workspace lost after failed rename (%d listed)", len(runs))
+	}
+}
+
+func TestDeletedLeftoversHiddenAndCleaned(t *testing.T) {
+	base := t.TempDir()
+	left := filepath.Join(base, ".deleting-old")
+	if err := os.Mkdir(left, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"query.txt", "run.json"} {
+		if err := write(filepath.Join(left, f), "{}"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if runs, err := listRuns(base); err != nil || len(runs) != 0 {
+		t.Fatalf("leftover listed in history: %d %v", len(runs), err)
+	}
+	cleanupDeleted(base)
+	if exists(left) {
+		t.Fatal("leftover not cleaned up")
+	}
+}
+
+func TestDeleteDamagedRun(t *testing.T) {
+	base := t.TempDir()
+	dir := filepath.Join(base, "damaged")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := write(filepath.Join(dir, "query.txt"), "q"); err != nil {
+		t.Fatal(err)
+	}
+	if err := deleteRun(base, "damaged"); err != nil || exists(dir) {
+		t.Fatalf("damaged question not deleted: %v", err)
+	}
+}
+
+func TestDeleteCommand(t *testing.T) {
+	helpers(t)
+	base := t.TempDir()
+	r := savedRun(t, base, "general")
+	run := func(input string, o Options) (string, error) {
+		var out bytes.Buffer
+		a := &App{output: &out}
+		fakeConsole(t, a, input)
+		o.Command, o.Base, o.Host, o.Mode = "delete", base, "agy", "general"
+		err := a.run(context.Background(), o)
+		return out.String(), err
+	}
+
+	if out, err := run("n\n", Options{Args: []string{r.ID}}); err != nil || !strings.Contains(out, "Kept.") || !exists(r.Dir) {
+		t.Fatalf("answering n: %q %v (exists %t)", out, err, exists(r.Dir))
+	}
+	if _, err := run("y\n", Options{Args: []string{r.ID}, NoInteractive: true}); err == nil || !strings.Contains(err.Error(), "needs confirmation") || !exists(r.Dir) {
+		t.Fatalf("--no-interactive: %v (exists %t)", err, exists(r.Dir))
+	}
+	if _, err := run("y\n", Options{Args: []string{r.Dir}}); err == nil || !exists(r.Dir) {
+		t.Fatalf("a path must be refused: %v", err)
+	}
+	if out, err := run("y\n", Options{Args: []string{"latest"}}); err != nil || !strings.Contains(out, "Deleted.") || exists(r.Dir) {
+		t.Fatalf("answering y: %q %v (exists %t)", out, err, exists(r.Dir))
+	}
+	if _, err := run("y\n", Options{}); err == nil {
+		t.Fatal("delete without an ID must fail")
+	}
+
+	if _, err := parse([]string{"delete", "a", "b"}); err == nil {
+		t.Fatal("two IDs accepted")
+	}
+	if o, err := parse([]string{"delete", "latest"}); err != nil || o.Command != "delete" || o.Bare {
+		t.Fatalf("%+v %v", o, err)
+	}
+}
+
+// Antivirus or indexing can briefly lock a file on Windows; removal retries.
+func TestDeleteRunRetriesRemoval(t *testing.T) {
+	base := t.TempDir()
+	r := savedRun(t, base, "general")
+	calls := 0
+	orig := removeAll
+	removeAll = func(p string) error {
+		if strings.HasPrefix(filepath.Base(p), deletingPrefix) {
+			calls++
+			if calls < 3 {
+				return errors.New("file in use")
+			}
+		}
+		return orig(p)
+	}
+	t.Cleanup(func() { removeAll = orig })
+	if err := deleteRun(base, r.ID); err != nil {
+		t.Fatal(err)
+	}
+	if leftovers, _ := filepath.Glob(filepath.Join(base, deletingPrefix+"*")); len(leftovers) != 0 || calls < 3 {
+		t.Fatalf("leftovers %v after %d attempts", leftovers, calls)
+	}
+}
+
+// A save from work that was already running must not recreate a question
+// that was deleted meanwhile.
+func TestSavesNeverRecreateDeletedQuestion(t *testing.T) {
+	base := t.TempDir()
+	r := savedRun(t, base, "general")
+	if err := write(filepath.Join(r.Dir, "claude.md"), "answer"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(r.Dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveRun(r); !errors.Is(err, errRunNotFound) || exists(r.Dir) {
+		t.Fatalf("saveRun: %v, folder back %t", err, exists(r.Dir))
+	}
+	if err := saveDiscussion(r.Dir, nil); !errors.Is(err, errRunNotFound) || exists(r.Dir) {
+		t.Fatalf("saveDiscussion: %v, folder back %t", err, exists(r.Dir))
+	}
+	if err := archiveAttempt(r, "claude"); err == nil || exists(r.Dir) {
+		t.Fatalf("archiveAttempt: %v, folder back %t", err, exists(r.Dir))
+	}
+}
+
+func generalRunJSON(workspace string) string {
+	return fmt.Sprintf(`{"id":"x","mode":"general","host":"agy","workspace":%q,"results":{}}`, workspace)
+}
+
+// Leftovers and damaged questions still lose their temp working folder; a
+// project folder is never touched.
+func TestDeleteRemovesWorkspaceOfLeftoversAndDamagedRuns(t *testing.T) {
+	base := t.TempDir()
+	tempWS := func() string {
+		d, err := os.MkdirTemp("", "chorus-general-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.RemoveAll(d) })
+		return d
+	}
+	leftWS, damagedWS, project := tempWS(), tempWS(), t.TempDir()
+
+	left := filepath.Join(base, ".deleting-old")
+	if err := os.Mkdir(left, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := write(filepath.Join(left, "run.json"), generalRunJSON(leftWS)); err != nil {
+		t.Fatal(err)
+	}
+	proj := filepath.Join(base, ".deleting-proj")
+	if err := os.Mkdir(proj, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := write(filepath.Join(proj, "run.json"), fmt.Sprintf(`{"mode":"project","workspace":%q}`, project)); err != nil {
+		t.Fatal(err)
+	}
+	cleanupDeleted(base)
+	if exists(left) || exists(leftWS) || exists(proj) || !exists(project) {
+		t.Fatalf("leftover %t, its workspace %t, project leftover %t, project kept %t", exists(left), exists(leftWS), exists(proj), exists(project))
+	}
+
+	// run.json lacks an assistant list, so the question shows as Unavailable.
+	damaged := filepath.Join(base, "damaged")
+	if err := os.Mkdir(damaged, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := write(filepath.Join(damaged, "run.json"), generalRunJSON(damagedWS)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadRun(damaged); err == nil {
+		t.Fatal("test setup: run should be damaged")
+	}
+	if err := deleteRun(base, "damaged"); err != nil || exists(damaged) || exists(damagedWS) {
+		t.Fatalf("damaged delete: %v, folder %t, workspace %t", err, exists(damaged), exists(damagedWS))
+	}
+}
+
+func TestDeleteLatestDamagedAndExplains(t *testing.T) {
+	base := t.TempDir()
+	savedRun(t, base, "general")
+	time.Sleep(10 * time.Millisecond)
+	damaged := filepath.Join(base, "zzz-damaged")
+	if err := os.Mkdir(damaged, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := write(filepath.Join(damaged, "query.txt"), "q"); err != nil {
+		t.Fatal(err)
+	}
+	if runs, _ := listRuns(base); len(runs) != 2 || filepath.Base(runs[0].Dir) != "zzz-damaged" {
+		t.Fatalf("test setup: newest should be the damaged one: %+v", runs)
+	}
+	var out bytes.Buffer
+	a := &App{output: &out}
+	fakeConsole(t, a, "y\n")
+	if err := a.run(context.Background(), Options{Command: "delete", Args: []string{"latest"}, Base: base, Host: "agy", Mode: "general"}); err != nil || exists(damaged) {
+		t.Fatalf("delete latest: %v (exists %t)", err, exists(damaged))
+	}
+	if !strings.Contains(out.String(), "kept by the assistants themselves") {
+		t.Fatalf("no note about terminal chats: %q", out.String())
 	}
 }

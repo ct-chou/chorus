@@ -43,6 +43,7 @@ Run `./chorus install` or `.\chorus.exe install` and follow the PATH instruction
 | `chorus login claude` | Reconnect Claude, or substitute `codex` or `agy` |
 | `chorus retry` | Ask only the assistants that missed the last question |
 | `chorus history` | List saved questions |
+| `chorus delete ID` | Permanently delete a saved question (or **Delete** / **Select** in the browser) |
 | `chorus resume` | Start a fresh chat about the latest saved answers |
 | `chorus ui --port 8787` | Open the browser UI on a fixed port (add `--no-open` to only print the address) |
 

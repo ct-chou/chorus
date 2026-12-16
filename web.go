@@ -178,6 +178,7 @@ func (a *App) serveUI(ctx context.Context, o Options) error {
 	if err != nil {
 		return err
 	}
+	cleanupDeleted(ws.base)
 	httpSrv := &http.Server{
 		Handler:           ws.handler(),
 		ReadHeaderTimeout: 10 * time.Second,
@@ -505,17 +506,7 @@ func (s *webServer) handleConfig(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"config": cfg})
 }
 
-func (s *webServer) safeRunDir(id string) (string, error) {
-	if id == "" || id == "." || id == ".." || strings.ContainsAny(id, "/\\") {
-		return "", fmt.Errorf("invalid discussion ID")
-	}
-	dir := filepath.Join(s.base, id)
-	rel, err := filepath.Rel(s.base, dir)
-	if err != nil || rel == "." || strings.HasPrefix(rel, "..") || strings.ContainsAny(rel, "/\\") {
-		return "", fmt.Errorf("invalid discussion ID")
-	}
-	return dir, nil
-}
+func (s *webServer) safeRunDir(id string) (string, error) { return runDirIn(s.base, id) }
 
 func (s *webServer) handleAsk(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -611,7 +602,7 @@ func (s *webServer) handleAsk(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := s.startFanoutJob(run, enabled, "ask"); err != nil {
-		writeJSONError(w, http.StatusConflict, err.Error())
+		writeJSONError(w, jobStartStatus(err), err.Error())
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"id": run.ID})
@@ -630,12 +621,19 @@ func (s *webServer) handleRuns(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if st, err := os.Lstat(dir); os.IsNotExist(err) || (err == nil && !st.IsDir()) {
+		writeJSONError(w, http.StatusNotFound, errRunNotFound.Error())
+		return
+	}
 	if len(parts) == 1 {
-		if r.Method != http.MethodGet {
+		switch r.Method {
+		case http.MethodGet:
+			s.handleGetRun(w, id, dir)
+		case http.MethodDelete:
+			s.handleDeleteRun(w, id)
+		default:
 			writeJSONError(w, http.StatusMethodNotAllowed, "Method not allowed")
-			return
 		}
-		s.handleGetRun(w, id, dir)
 		return
 	}
 	if len(parts) != 2 {
@@ -718,10 +716,6 @@ func (s *webServer) handleRetryRun(w http.ResponseWriter, r *http.Request, id, d
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if err := workspace(run); err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
-		return
-	}
 	cfg, err := readConfig()
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
@@ -740,14 +734,8 @@ func (s *webServer) handleRetryRun(w http.ResponseWriter, r *http.Request, id, d
 		return
 	}
 	run.Timeout = s.defaultTimeout
-	for _, n := range failed {
-		if err := archiveAttempt(run, n); err != nil {
-			writeJSONError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-	}
 	if err := s.startFanoutJob(run, failed, "retry"); err != nil {
-		writeJSONError(w, http.StatusConflict, err.Error())
+		writeJSONError(w, jobStartStatus(err), err.Error())
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"id": id, "retrying": failed})
@@ -756,10 +744,6 @@ func (s *webServer) handleRetryRun(w http.ResponseWriter, r *http.Request, id, d
 func (s *webServer) handleDiscussRun(w http.ResponseWriter, r *http.Request, id, dir string) {
 	run, err := loadRun(dir)
 	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if err := workspace(run); err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -799,7 +783,7 @@ func (s *webServer) handleDiscussRun(w http.ResponseWriter, r *http.Request, id,
 		return
 	}
 	if err := s.startDiscussJob(run, host, prompt, req.Synthesize); err != nil {
-		writeJSONError(w, http.StatusConflict, err.Error())
+		writeJSONError(w, jobStartStatus(err), err.Error())
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"id": id, "host": host})
@@ -825,7 +809,74 @@ func (s *webServer) handleCancelRun(w http.ResponseWriter, id string) {
 	writeJSON(w, http.StatusOK, map[string]any{"cancelled": false})
 }
 
-func (s *webServer) claimJob(id string, job *webJob) error {
+// handleDeleteRun permanently deletes a saved question that is not running.
+// The job lock is held until the folder is hidden, so no job can start on it;
+// the slower removal happens after the lock is released.
+func (s *webServer) handleDeleteRun(w http.ResponseWriter, id string) {
+	hidden, workspace, err := s.hideIdleRun(id)
+	if err == nil {
+		purgeHidden(hidden, workspace)
+		cleanupDeleted(s.base)
+	}
+	switch {
+	case errors.Is(err, errRunBusy):
+		writeJSONError(w, http.StatusConflict, err.Error())
+	case errors.Is(err, errRunNotFound):
+		writeJSONError(w, http.StatusNotFound, err.Error())
+	case errors.Is(err, errRunLocked):
+		writeJSONError(w, http.StatusConflict, err.Error())
+	case err != nil:
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+	default:
+		writeJSON(w, http.StatusOK, map[string]any{"deleted": true})
+	}
+}
+
+func (s *webServer) hideIdleRun(id string) (hidden, workspace string, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if j := s.jobs[id]; j != nil {
+		j.mu.Lock()
+		active := j.active
+		j.mu.Unlock()
+		if active {
+			return "", "", errRunBusy
+		}
+	}
+	hidden, workspace, err = hideRun(s.base, id)
+	if err == nil {
+		delete(s.jobs, id)
+	}
+	return hidden, workspace, err
+}
+
+var errJobBusy = errors.New("another action is already running on this discussion")
+
+// jobSetupError marks a failure preparing a job's files, as opposed to a
+// conflict with other work on the question.
+type jobSetupError struct{ err error }
+
+func (e jobSetupError) Error() string { return e.err.Error() }
+func (e jobSetupError) Unwrap() error { return e.err }
+
+func jobStartStatus(err error) int {
+	var setup jobSetupError
+	switch {
+	case errors.Is(err, errRunNotFound):
+		return http.StatusNotFound
+	case errors.As(err, &setup):
+		return http.StatusBadRequest
+	default:
+		return http.StatusConflict
+	}
+}
+
+// claimJob registers job for the question in run.Dir, keyed by its folder
+// name as the page and delete use it. It holds the same lock as
+// handleDeleteRun: it refuses a question deleted since the request loaded it,
+// and prepare (which may write files) runs before a delete can start.
+func (s *webServer) claimJob(run *Run, job *webJob, prepare func() error) error {
+	id := filepath.Base(run.Dir)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if prev := s.jobs[id]; prev != nil {
@@ -833,7 +884,15 @@ func (s *webServer) claimJob(id string, job *webJob) error {
 		active := prev.active
 		prev.mu.Unlock()
 		if active {
-			return fmt.Errorf("another action is already running on this discussion")
+			return errJobBusy
+		}
+	}
+	if st, err := os.Lstat(run.Dir); err != nil || !st.IsDir() {
+		return errRunNotFound
+	}
+	if prepare != nil {
+		if err := prepare(); err != nil {
+			return jobSetupError{err}
 		}
 	}
 	s.jobs[id] = job
@@ -856,7 +915,20 @@ func (s *webServer) startFanoutJob(run *Run, agents []string, kind string) error
 			Progress: "Starting with your question…",
 		}
 	}
-	if err := s.claimJob(run.ID, job); err != nil {
+	prepare := func() error {
+		if err := workspace(run); err != nil {
+			return err
+		}
+		if kind == "retry" {
+			for _, n := range agents {
+				if err := archiveAttempt(run, n); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	if err := s.claimJob(run, job, prepare); err != nil {
 		cancel()
 		return err
 	}
@@ -966,7 +1038,7 @@ func (s *webServer) startDiscussJob(run *Run, host, userPrompt string, synthesiz
 		discussStatus: statusText,
 		cancel:        cancel,
 	}
-	if err := s.claimJob(run.ID, job); err != nil {
+	if err := s.claimJob(run, job, func() error { return workspace(run) }); err != nil {
 		cancel()
 		return err
 	}
@@ -990,7 +1062,7 @@ func (s *webServer) startDiscussJob(run *Run, host, userPrompt string, synthesiz
 		}
 
 		discussDir := filepath.Join(run.Dir, "discuss")
-		_ = os.MkdirAll(discussDir, 0700)
+		_ = os.Mkdir(discussDir, 0700) // never recreates a deleted question
 		timeout := s.defaultTimeout
 		if timeout <= 0 {
 			timeout = run.Timeout
@@ -1072,7 +1144,7 @@ func loadDiscussion(dir string) []DiscussionTurn {
 }
 
 func saveDiscussion(dir string, turns []DiscussionTurn) error {
-	return saveJSON(discussionFile(dir), turns)
+	return saveInRun(dir, filepath.Base(discussionFile(dir)), turns)
 }
 
 func discussionPrompt(r *Run, prior []DiscussionTurn, userPrompt string, synthesize bool) string {
@@ -1237,6 +1309,42 @@ func runningUI(base string) (string, bool) {
 		return "", false
 	}
 	return fmt.Sprintf("%s/?token=%s", addr, inst.Token), true
+}
+
+// deleteViaUI asks a running browser UI on the same storage folder to delete
+// id, so its check for answers still arriving applies. handled is false when
+// no UI is running.
+func deleteViaUI(base, id string) (handled bool, err error) {
+	page, ok := runningUI(base)
+	if !ok {
+		return false, nil
+	}
+	addr, token, _ := strings.Cut(page, "/?token=")
+	req, err := http.NewRequest(http.MethodDelete, addr+"/api/runs/"+url.PathEscape(id), nil)
+	if err != nil {
+		return true, err
+	}
+	req.Header.Set("X-Chorus-Token", token)
+	resp, err := (&http.Client{Timeout: 2 * time.Minute}).Do(req)
+	if err != nil {
+		return true, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusOK {
+		return true, nil
+	}
+	var out struct {
+		Error string `json:"error"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	switch {
+	case resp.StatusCode == http.StatusNotFound:
+		return true, errRunNotFound
+	case out.Error != "":
+		return true, errors.New(out.Error)
+	default:
+		return true, fmt.Errorf("delete failed: %s", resp.Status)
+	}
 }
 
 // removeUIInstance deletes the file only if it still describes this copy.

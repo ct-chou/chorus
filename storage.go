@@ -2,7 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -107,11 +109,29 @@ func (r *Run) eligible(enabled []string) []string {
 
 func write(path, text string) error { return os.WriteFile(path, []byte(text), 0600) }
 func saveJSON(path string, v any) error {
-	b, err := json.MarshalIndent(v, "", "  ")
-	if err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
 	}
-	if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+	return replaceJSON(path, v)
+}
+
+// saveInRun saves a file in a question's folder without ever creating the
+// folder, so work that finishes after a delete cannot bring it back.
+func saveInRun(dir, name string, v any) error {
+	if st, err := os.Stat(dir); err != nil || !st.IsDir() {
+		return errRunNotFound
+	}
+	err := replaceJSON(filepath.Join(dir, name), v)
+	if errors.Is(err, fs.ErrNotExist) {
+		return errRunNotFound
+	}
+	return err
+}
+
+// replaceJSON atomically replaces path, whose folder must exist.
+func replaceJSON(path string, v any) error {
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
 		return err
 	}
 	f, err := os.CreateTemp(filepath.Dir(path), ".chorus-save-*")
@@ -129,7 +149,7 @@ func saveJSON(path string, v any) error {
 	}
 	return os.Rename(tmp, path)
 }
-func saveRun(r *Run) error { return saveJSON(filepath.Join(r.Dir, "run.json"), r) }
+func saveRun(r *Run) error { return saveInRun(r.Dir, "run.json", r) }
 func size(path string) int64 {
 	st, err := os.Stat(path)
 	if err != nil {
@@ -206,7 +226,8 @@ func listRuns(base string) ([]*Run, error) {
 	}
 	var runs []*Run
 	for _, e := range entries {
-		if e.IsDir() {
+		// Hidden folders include questions part-way through deletion.
+		if e.IsDir() && !strings.HasPrefix(e.Name(), ".") {
 			dir := filepath.Join(base, e.Name())
 			r, err := loadRun(dir)
 			if err != nil {
@@ -229,6 +250,138 @@ func listRuns(base string) ([]*Run, error) {
 	sort.Slice(runs, func(i, j int) bool { return runs[i].Created.After(runs[j].Created) })
 	return runs, nil
 }
+
+var (
+	errRunNotFound = errors.New("This question no longer exists.")
+	errRunBusy     = errors.New("Answers are still arriving for this question. Cancel them first, or wait until they finish.")
+	errRunLocked   = errors.New("Couldn't delete this question. Close any open files from it and try again.")
+)
+
+const deletingPrefix = ".deleting-"
+
+// removeAll is replaced in tests to simulate a briefly locked file.
+var removeAll = os.RemoveAll
+
+// runDirIn returns the folder of saved question id directly inside base. It
+// rejects anything that could name a path elsewhere or a hidden folder.
+func runDirIn(base, id string) (string, error) {
+	invalid := fmt.Errorf("invalid discussion ID")
+	if id == "" || strings.HasPrefix(id, ".") || strings.ContainsAny(id, `/\:`) || filepath.IsAbs(id) {
+		return "", invalid
+	}
+	dir := filepath.Join(base, id)
+	rel, err := filepath.Rel(base, dir)
+	if err != nil || rel != id {
+		return "", invalid
+	}
+	return dir, nil
+}
+
+// deleteRun permanently removes a saved question. It first renames the folder
+// to a hidden name in one step, so a locked file leaves the question intact
+// rather than half-deleted, and the question leaves history immediately.
+func deleteRun(base, id string) error {
+	hidden, workspace, err := hideRun(base, id)
+	if err != nil {
+		return err
+	}
+	purgeHidden(hidden, workspace)
+	return nil
+}
+
+// hideRun renames a question's folder to a hidden name in one step. It returns
+// the hidden path and the question's own temp workspace ("" if none). After
+// it succeeds the question is out of history and nothing can write to it.
+func hideRun(base, id string) (hidden, workspace string, err error) {
+	dir, err := runDirIn(base, id)
+	if err != nil {
+		return "", "", err
+	}
+	st, err := os.Lstat(dir)
+	if os.IsNotExist(err) || (err == nil && !st.IsDir()) {
+		return "", "", errRunNotFound
+	}
+	if err != nil {
+		return "", "", err
+	}
+	workspace = tempWorkspaceOf(dir)
+	hidden = filepath.Join(base, deletingPrefix+id)
+	_ = os.RemoveAll(hidden) // a leftover from an earlier attempt
+	if err := os.Rename(dir, hidden); err != nil {
+		if _, serr := os.Lstat(dir); os.IsNotExist(serr) {
+			return "", "", errRunNotFound // deleted meanwhile
+		}
+		return "", "", errRunLocked
+	}
+	return hidden, workspace, nil
+}
+
+// purgeHidden removes a hidden question and its temp workspace. Antivirus or
+// indexing can hold a file briefly on Windows, so removal is retried; anything
+// still left stays hidden from history and is retried by cleanupDeleted.
+func purgeHidden(hidden, workspace string) {
+	if workspace != "" {
+		_ = os.RemoveAll(workspace)
+	}
+	for attempt := 0; attempt < 5; attempt++ {
+		if removeAll(hidden) == nil {
+			return
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+// tempWorkspaceOf returns the temp working folder Chorus created for the
+// general question saved in dir, read leniently so damaged questions lose
+// theirs too. It never returns a project folder.
+func tempWorkspaceOf(dir string) string {
+	var meta struct {
+		Mode      string `json:"mode"`
+		Workspace string `json:"workspace"`
+	}
+	if r, err := loadRun(dir); err == nil {
+		meta.Mode, meta.Workspace = r.Mode, r.Workspace
+	} else if b, err := os.ReadFile(filepath.Join(dir, "run.json")); err == nil {
+		_ = json.Unmarshal(b, &meta)
+	}
+	if meta.Mode != "general" || !ownTempWorkspace(meta.Workspace) {
+		return ""
+	}
+	return meta.Workspace
+}
+
+// ownTempWorkspace reports whether path is a general question's working folder
+// that Chorus created directly inside the system temp folder.
+func ownTempWorkspace(path string) bool {
+	if path == "" || !strings.HasPrefix(filepath.Base(path), "chorus-general-") {
+		return false
+	}
+	parent, temp := filepath.Dir(filepath.Clean(path)), filepath.Clean(os.TempDir())
+	if parent == temp {
+		return true
+	}
+	p, err1 := filepath.EvalSymlinks(parent)
+	t, err2 := filepath.EvalSymlinks(temp)
+	return err1 == nil && err2 == nil && p == t
+}
+
+// cleanupDeleted removes questions whose deletion was interrupted.
+func cleanupDeleted(base string) {
+	entries, err := os.ReadDir(base)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if e.IsDir() && strings.HasPrefix(e.Name(), deletingPrefix) {
+			dir := filepath.Join(base, e.Name())
+			if ws := tempWorkspaceOf(dir); ws != "" {
+				_ = os.RemoveAll(ws)
+			}
+			_ = removeAll(dir)
+		}
+	}
+}
+
 func findRun(base, id string) (*Run, error) {
 	if id != "" && id != "latest" {
 		if filepath.IsAbs(id) || strings.ContainsAny(id, "/\\") {
