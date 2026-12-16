@@ -236,10 +236,12 @@ project, so it is never touched. Follow-up chats you had in the terminal
 (`chorus resume`, or the chat after a question) are stored by Claude Code, Codex,
 or agy themselves; delete those in that tool if you need to.
 
-A question with answers still arriving can't be deleted until you stop it. If a
-file from the question is open in another program, Windows may refuse; nothing
-is deleted, and you can close the file and try again. Unavailable questions can
-be deleted too.
+A question with answers still arriving can't be deleted until you choose
+**Cancel** on it or the answers finish. If Chorus is open in your browser,
+`chorus delete` goes through it so the same check applies. If a file from the
+question is open in another program, Windows may refuse; nothing is deleted, and
+the questions stay selected so you can close the file and try again.
+Unavailable questions can be deleted too, including with `chorus delete latest`.
 
 If history marks a discussion unavailable, Chorus cannot verify its saved data.
 Retry and resume stop before contacting assistants. You can still read the
