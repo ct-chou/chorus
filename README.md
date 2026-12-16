@@ -1,6 +1,6 @@
 # Chorus
 
-Ask any combination of Claude, Codex, and agy one question. Chorus saves their answers and opens a chat where you can compare them and ask follow-ups.
+Ask any combination of Claude, Codex, and agy one question. Chorus saves their answers and opens a chat where you can compare them and ask follow-ups. Allows user to use subscriptions instead of costly APIs.
 
 ## Quick start
 
