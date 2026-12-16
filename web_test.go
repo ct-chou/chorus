@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -756,6 +757,9 @@ func TestIndexHasQuitAndSignIn(t *testing.T) {
 			t.Errorf("page is missing %q", want)
 		}
 	}
+	if strings.Contains(page, `<input type="checkbox" tabindex="-1"`) {
+		t.Error("history rows still nest a checkbox inside a button")
+	}
 }
 
 // The npm Codex launcher runs the real CLI as a child. Stopping a sign-in must
@@ -1038,7 +1042,7 @@ func TestWebDeleteRun(t *testing.T) {
 
 	t.Setenv("CHORUS_TEST_SLEEP", "claude")
 	busy := askViaAPI(t, ts, ws.token, "Still answering")
-	if code, body := postStatus(t, ts, ws.token, "DELETE", "/api/runs/"+busy); code != http.StatusConflict || !strings.Contains(body, "Stop it first") {
+	if code, body := postStatus(t, ts, ws.token, "DELETE", "/api/runs/"+busy); code != http.StatusConflict || !strings.Contains(body, "Cancel them first") {
 		t.Fatalf("running delete: %d %s", code, body)
 	}
 	if ids := listedIDs(t, ts, ws.token); len(ids) != 1 || ids[0] != busy {
@@ -1067,7 +1071,8 @@ func TestIndexHasDeleteControls(t *testing.T) {
 	for _, want := range []string{
 		`id="deleteRunBtn"`, `id="selectHistoryBtn"`, `id="deleteSelectedBtn"`, `data-select-id=`, `method: 'DELETE'`,
 		`This permanently removes the question, its answers, retries and browser follow-up chat from Chorus. It can't be undone. Follow-up chats you had in the terminal are kept by the assistants themselves.`,
-		"Answers are still arriving for this question. Stop it first.",
+		"Answers are still arriving for this question. Cancel them first, or wait until they finish.",
+		`role="checkbox"`, `aria-checked=`, `.danger-btn:disabled`, `.history-item[aria-disabled="true"]`, `state.deleting`,
 	} {
 		if !strings.Contains(page, want) {
 			t.Errorf("page is missing %q", want)
@@ -1142,7 +1147,7 @@ func TestDeleteCommandUsesRunningUI(t *testing.T) {
 	a := &App{output: &out}
 	fakeConsole(t, a, "y\n")
 	err := a.run(context.Background(), Options{Command: "delete", Args: []string{id}, Base: base, Host: "agy", Mode: "general"})
-	if err == nil || !strings.Contains(err.Error(), "Stop it first") || !exists(filepath.Join(base, id)) {
+	if err == nil || !strings.Contains(err.Error(), "Cancel them first") || !exists(filepath.Join(base, id)) {
 		t.Fatalf("delete during browser work: %v (exists %t) %s", err, exists(filepath.Join(base, id)), out.String())
 	}
 	if code, _ := postStatus(t, ts, token, "POST", "/api/runs/"+id+"/cancel"); code != http.StatusOK {
@@ -1156,5 +1161,58 @@ func TestDeleteCommandUsesRunningUI(t *testing.T) {
 	}
 	if ids := listedIDs(t, ts, token); len(ids) != 0 {
 		t.Fatalf("browser still lists %v", ids)
+	}
+}
+
+// Removal retries happen after the lock is released, so the page keeps
+// answering while Windows holds a file; leftovers are cleaned on each delete.
+func TestDeleteDoesNotBlockUIAndCleansLeftovers(t *testing.T) {
+	ws, ts, base := newTestWebServer(t)
+	if err := os.MkdirAll(filepath.Join(base, ".deleting-old"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	r := savedRun(t, base, "general")
+	entered, release := make(chan struct{}), make(chan struct{})
+	orig := removeAll
+	var once sync.Once
+	removeAll = func(p string) error {
+		if filepath.Base(p) == deletingPrefix+r.ID {
+			once.Do(func() { close(entered); <-release })
+		}
+		return orig(p)
+	}
+	t.Cleanup(func() { removeAll = orig })
+
+	done := make(chan int, 1)
+	go func() {
+		code, _ := postStatus(t, ts, ws.token, "DELETE", "/api/runs/"+r.ID)
+		done <- code
+	}()
+	<-entered
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, "GET", ts.URL+"/api/state", nil)
+	req.Header.Set("X-Chorus-Token", ws.token)
+	resp, err := http.DefaultClient.Do(req)
+	close(release)
+	if err != nil {
+		t.Fatalf("page stalled during removal: %v", err)
+	}
+	resp.Body.Close()
+	if code := <-done; code != http.StatusOK {
+		t.Fatalf("delete: %d", code)
+	}
+	if exists(filepath.Join(base, ".deleting-old")) {
+		t.Fatal("leftover not cleaned on delete")
+	}
+}
+
+func TestDeletedQuestionIsNotFound(t *testing.T) {
+	ws, ts, _ := newTestWebServer(t)
+	for _, req := range [][2]string{{"GET", ""}, {"POST", "/retry"}, {"POST", "/discuss"}} {
+		code, body := postStatus(t, ts, ws.token, req[0], "/api/runs/gone"+req[1])
+		if code != http.StatusNotFound || !strings.Contains(body, "This question no longer exists.") {
+			t.Fatalf("%s %s: %d %s", req[0], req[1], code, body)
+		}
 	}
 }

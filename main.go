@@ -299,11 +299,15 @@ func (a *App) deleteCommand(o Options) error {
 	}
 	id := o.Args[0]
 	if id == "latest" {
-		r, err := findRun(o.Base, "latest")
+		// Damaged questions are listed too, so the newest can be deleted.
+		runs, err := listRuns(o.Base)
 		if err != nil {
 			return err
 		}
-		id = filepath.Base(r.Dir)
+		if len(runs) == 0 {
+			return fmt.Errorf("no saved discussions yet")
+		}
+		id = filepath.Base(runs[0].Dir)
 	}
 	dir, err := runDirIn(o.Base, id)
 	if err != nil {
@@ -329,6 +333,8 @@ func (a *App) deleteCommand(o Options) error {
 		q = append(q[:90], '…')
 	}
 	a.say("%s  %s", r.Created.Local().Format("Jan 02 15:04"), string(q))
+	a.say("This removes the question, its answers, retries and browser follow-up chat from Chorus.")
+	a.say("Follow-up chats you had in the terminal are kept by the assistants themselves.")
 	if !a.yes("Delete permanently?") {
 		a.say("Kept.")
 		return nil

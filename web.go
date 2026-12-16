@@ -621,6 +621,10 @@ func (s *webServer) handleRuns(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if st, err := os.Lstat(dir); os.IsNotExist(err) || (err == nil && !st.IsDir()) {
+		writeJSONError(w, http.StatusNotFound, errRunNotFound.Error())
+		return
+	}
 	if len(parts) == 1 {
 		switch r.Method {
 		case http.MethodGet:
@@ -806,20 +810,17 @@ func (s *webServer) handleCancelRun(w http.ResponseWriter, id string) {
 }
 
 // handleDeleteRun permanently deletes a saved question that is not running.
-// The job lock is held throughout so no new job can start on it meanwhile.
+// The job lock is held until the folder is hidden, so no job can start on it;
+// the slower removal happens after the lock is released.
 func (s *webServer) handleDeleteRun(w http.ResponseWriter, id string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if j := s.jobs[id]; j != nil {
-		j.mu.Lock()
-		active := j.active
-		j.mu.Unlock()
-		if active {
-			writeJSONError(w, http.StatusConflict, "Answers are still arriving for this question. Stop it first.")
-			return
-		}
+	hidden, workspace, err := s.hideIdleRun(id)
+	if err == nil {
+		purgeHidden(hidden, workspace)
+		cleanupDeleted(s.base)
 	}
-	switch err := deleteRun(s.base, id); {
+	switch {
+	case errors.Is(err, errRunBusy):
+		writeJSONError(w, http.StatusConflict, err.Error())
 	case errors.Is(err, errRunNotFound):
 		writeJSONError(w, http.StatusNotFound, err.Error())
 	case errors.Is(err, errRunLocked):
@@ -827,9 +828,26 @@ func (s *webServer) handleDeleteRun(w http.ResponseWriter, id string) {
 	case err != nil:
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 	default:
-		delete(s.jobs, id)
 		writeJSON(w, http.StatusOK, map[string]any{"deleted": true})
 	}
+}
+
+func (s *webServer) hideIdleRun(id string) (hidden, workspace string, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if j := s.jobs[id]; j != nil {
+		j.mu.Lock()
+		active := j.active
+		j.mu.Unlock()
+		if active {
+			return "", "", errRunBusy
+		}
+	}
+	hidden, workspace, err = hideRun(s.base, id)
+	if err == nil {
+		delete(s.jobs, id)
+	}
+	return hidden, workspace, err
 }
 
 var errJobBusy = errors.New("another action is already running on this discussion")
@@ -1044,7 +1062,7 @@ func (s *webServer) startDiscussJob(run *Run, host, userPrompt string, synthesiz
 		}
 
 		discussDir := filepath.Join(run.Dir, "discuss")
-		_ = os.MkdirAll(discussDir, 0700)
+		_ = os.Mkdir(discussDir, 0700) // never recreates a deleted question
 		timeout := s.defaultTimeout
 		if timeout <= 0 {
 			timeout = run.Timeout
@@ -1126,7 +1144,7 @@ func loadDiscussion(dir string) []DiscussionTurn {
 }
 
 func saveDiscussion(dir string, turns []DiscussionTurn) error {
-	return saveJSON(discussionFile(dir), turns)
+	return saveInRun(dir, filepath.Base(discussionFile(dir)), turns)
 }
 
 func discussionPrompt(r *Run, prior []DiscussionTurn, userPrompt string, synthesize bool) string {

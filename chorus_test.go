@@ -679,6 +679,9 @@ func TestCorruptHistoryNeverDispatches(t *testing.T) {
 	older := testRun(t, "general")
 	older.Created = time.Now().Add(-time.Hour)
 	older.Dir = filepath.Join(base, "older")
+	if err := os.Mkdir(older.Dir, 0700); err != nil { // saves never create a question folder
+		t.Fatal(err)
+	}
 	if err := saveRun(older); err != nil {
 		t.Fatal(err)
 	}
@@ -975,5 +978,105 @@ func TestDeleteRunRetriesRemoval(t *testing.T) {
 	}
 	if leftovers, _ := filepath.Glob(filepath.Join(base, deletingPrefix+"*")); len(leftovers) != 0 || calls < 3 {
 		t.Fatalf("leftovers %v after %d attempts", leftovers, calls)
+	}
+}
+
+// A save from work that was already running must not recreate a question
+// that was deleted meanwhile.
+func TestSavesNeverRecreateDeletedQuestion(t *testing.T) {
+	base := t.TempDir()
+	r := savedRun(t, base, "general")
+	if err := write(filepath.Join(r.Dir, "claude.md"), "answer"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(r.Dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveRun(r); !errors.Is(err, errRunNotFound) || exists(r.Dir) {
+		t.Fatalf("saveRun: %v, folder back %t", err, exists(r.Dir))
+	}
+	if err := saveDiscussion(r.Dir, nil); !errors.Is(err, errRunNotFound) || exists(r.Dir) {
+		t.Fatalf("saveDiscussion: %v, folder back %t", err, exists(r.Dir))
+	}
+	if err := archiveAttempt(r, "claude"); err == nil || exists(r.Dir) {
+		t.Fatalf("archiveAttempt: %v, folder back %t", err, exists(r.Dir))
+	}
+}
+
+func generalRunJSON(workspace string) string {
+	return fmt.Sprintf(`{"id":"x","mode":"general","host":"agy","workspace":%q,"results":{}}`, workspace)
+}
+
+// Leftovers and damaged questions still lose their temp working folder; a
+// project folder is never touched.
+func TestDeleteRemovesWorkspaceOfLeftoversAndDamagedRuns(t *testing.T) {
+	base := t.TempDir()
+	tempWS := func() string {
+		d, err := os.MkdirTemp("", "chorus-general-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.RemoveAll(d) })
+		return d
+	}
+	leftWS, damagedWS, project := tempWS(), tempWS(), t.TempDir()
+
+	left := filepath.Join(base, ".deleting-old")
+	if err := os.Mkdir(left, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := write(filepath.Join(left, "run.json"), generalRunJSON(leftWS)); err != nil {
+		t.Fatal(err)
+	}
+	proj := filepath.Join(base, ".deleting-proj")
+	if err := os.Mkdir(proj, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := write(filepath.Join(proj, "run.json"), fmt.Sprintf(`{"mode":"project","workspace":%q}`, project)); err != nil {
+		t.Fatal(err)
+	}
+	cleanupDeleted(base)
+	if exists(left) || exists(leftWS) || exists(proj) || !exists(project) {
+		t.Fatalf("leftover %t, its workspace %t, project leftover %t, project kept %t", exists(left), exists(leftWS), exists(proj), exists(project))
+	}
+
+	// run.json lacks an assistant list, so the question shows as Unavailable.
+	damaged := filepath.Join(base, "damaged")
+	if err := os.Mkdir(damaged, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := write(filepath.Join(damaged, "run.json"), generalRunJSON(damagedWS)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadRun(damaged); err == nil {
+		t.Fatal("test setup: run should be damaged")
+	}
+	if err := deleteRun(base, "damaged"); err != nil || exists(damaged) || exists(damagedWS) {
+		t.Fatalf("damaged delete: %v, folder %t, workspace %t", err, exists(damaged), exists(damagedWS))
+	}
+}
+
+func TestDeleteLatestDamagedAndExplains(t *testing.T) {
+	base := t.TempDir()
+	savedRun(t, base, "general")
+	time.Sleep(10 * time.Millisecond)
+	damaged := filepath.Join(base, "zzz-damaged")
+	if err := os.Mkdir(damaged, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := write(filepath.Join(damaged, "query.txt"), "q"); err != nil {
+		t.Fatal(err)
+	}
+	if runs, _ := listRuns(base); len(runs) != 2 || filepath.Base(runs[0].Dir) != "zzz-damaged" {
+		t.Fatalf("test setup: newest should be the damaged one: %+v", runs)
+	}
+	var out bytes.Buffer
+	a := &App{output: &out}
+	fakeConsole(t, a, "y\n")
+	if err := a.run(context.Background(), Options{Command: "delete", Args: []string{"latest"}, Base: base, Host: "agy", Mode: "general"}); err != nil || exists(damaged) {
+		t.Fatalf("delete latest: %v (exists %t)", err, exists(damaged))
+	}
+	if !strings.Contains(out.String(), "kept by the assistants themselves") {
+		t.Fatalf("no note about terminal chats: %q", out.String())
 	}
 }

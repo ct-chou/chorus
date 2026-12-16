@@ -79,7 +79,8 @@
   .secondary-btn:hover:not(:disabled) { background: var(--surface-2); }
   .secondary-btn:disabled { opacity: 0.5; cursor: not-allowed; }
   .danger-btn { background: var(--danger-soft); color: var(--danger); border: 1px solid transparent; border-radius: 9px; padding: 7px 12px; font-weight: 600; font-size: 13px; }
-  .danger-btn:hover { border-color: var(--danger); }
+  .danger-btn:hover:not(:disabled) { border-color: var(--danger); }
+  .danger-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 
   .search-input { width: 100%; background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 7px 10px; font-size: 13px; outline: none; }
   .search-input:focus { border-color: var(--accent); background: var(--surface); }
@@ -90,7 +91,12 @@
   .history-item:hover { background: var(--surface-2); }
   .history-item.active { background: var(--accent-soft); border-color: var(--accent); }
   .history-item.selectable { flex-direction: row; align-items: flex-start; gap: 9px; }
-  .history-item.selectable input { margin-top: 3px; flex: none; pointer-events: none; }
+  .history-item.selectable { cursor: pointer; }
+  .history-item:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .history-item[aria-disabled="true"] { opacity: 0.5; cursor: not-allowed; }
+  .check-box { width: 16px; height: 16px; margin-top: 2px; flex: none; border: 1.5px solid var(--border-strong); border-radius: 4px; display: inline-flex; align-items: center; justify-content: center; font-size: 11px; line-height: 1; color: #fff; background: var(--surface); }
+  .history-item.selected .check-box { background: var(--danger); border-color: var(--danger); }
+  .history-item.selected .check-box::after { content: "\2713"; }
   .history-item.selectable .history-body { display: flex; flex-direction: column; gap: 5px; min-width: 0; flex: 1; }
   .history-item.selected { background: var(--danger-soft); border-color: var(--danger); }
   .history-tools { display: flex; justify-content: flex-end; }
@@ -306,6 +312,7 @@
     loginPolls: new Set(),
     selecting: false,
     selectedIds: new Set(),
+    deleting: false,
     health: null,
     healthLoading: false,
     selectedRunId: null,
@@ -611,6 +618,7 @@
   }
 
   function setSelecting(on) {
+    if (state.deleting) return;
     state.selecting = on;
     state.selectedIds = new Set();
     document.getElementById('selectHistoryBtn').classList.toggle('hidden', on);
@@ -621,14 +629,39 @@
   function updateSelectBar() {
     const n = state.selectedIds.size;
     const btn = document.getElementById('deleteSelectedBtn');
-    btn.textContent = `Delete selected (${n})`;
-    btn.disabled = n === 0;
+    btn.textContent = state.deleting ? 'Deleting…' : `Delete selected (${n})`;
+    btn.disabled = n === 0 || state.deleting;
+  }
+
+  // Toggle one row in place so keyboard focus stays on it.
+  function toggleSelected(row) {
+    if (row.getAttribute('aria-disabled') === 'true' || state.deleting) return;
+    const id = row.dataset.selectId;
+    const on = !state.selectedIds.has(id);
+    if (on) state.selectedIds.add(id);
+    else state.selectedIds.delete(id);
+    row.classList.toggle('selected', on);
+    row.setAttribute('aria-checked', String(on));
+    updateSelectBar();
+  }
+
+  const LOCKED_MESSAGE = "Couldn't delete this question. Close any open files from it and try again.";
+  const BUSY_MESSAGE = 'Answers are still arriving for this question. Cancel them first, or wait until they finish.';
+
+  // Explain failures for several questions without repeating one sentence per question.
+  function failureSummary(failures, total) {
+    const reasons = [...new Set(failures.map(f => f.message))].map(m =>
+      m === LOCKED_MESSAGE ? 'Close any open files from them and try again.'
+      : m === BUSY_MESSAGE ? 'Answers are still arriving for some of them. Cancel those first, or wait until they finish.'
+      : m);
+    const n = failures.length;
+    return `${n} of ${total} questions couldn't be deleted and are still selected. ${reasons.join(' ')}`;
   }
 
   const DELETE_WARNING = "This permanently removes the question, its answers, retries and browser follow-up chat from Chorus. It can't be undone. Follow-up chats you had in the terminal are kept by the assistants themselves.";
 
   async function deleteRuns(ids) {
-    if (ids.length === 0) return;
+    if (ids.length === 0 || state.deleting) return;
     let prompt;
     if (ids.length === 1) {
       const r = (state.meta?.runs || []).find(x => x.id === ids[0]) || state.runDetail?.run || {};
@@ -636,28 +669,47 @@
       if (q.length > 80) q = q.slice(0, 80) + '…';
       prompt = `Delete "${q}"? ${DELETE_WARNING}`;
     } else {
-      prompt = `Delete ${ids.length} questions? ${DELETE_WARNING}`;
+      prompt = `Delete ${ids.length} questions? This permanently removes the questions, their answers, retries and browser follow-up chats from Chorus. It can't be undone. Follow-up chats you had in the terminal are kept by the assistants themselves.`;
     }
     if (!confirm(prompt)) return;
     showError('');
     const failures = [];
     let deleted = 0;
-    for (const id of ids) {
-      try {
-        await api(`/api/runs/${encodeURIComponent(id)}`, { method: 'DELETE' });
-        deleted++;
-      } catch (err) {
-        if (err.message === 'this question no longer exists') deleted++; // already gone
-        else failures.push(err.message);
+    state.deleting = true;
+    const runBtn = document.getElementById('deleteRunBtn');
+    if (runBtn) runBtn.disabled = true;
+    if (state.selecting) updateSelectBar();
+    try {
+      for (const id of ids) {
+        try {
+          await api(`/api/runs/${encodeURIComponent(id)}`, { method: 'DELETE' });
+          deleted++;
+        } catch (err) {
+          if (err.message === 'This question no longer exists.') deleted++; // already gone
+          else failures.push({ id, message: err.message });
+        }
       }
+    } finally {
+      state.deleting = false;
     }
-    if (state.selectedRunId && ids.includes(state.selectedRunId) && !failures.length) {
+    const failedIds = new Set(failures.map(f => f.id));
+    if (state.selectedRunId && ids.includes(state.selectedRunId) && !failedIds.has(state.selectedRunId)) {
       stopPolling();
       state.selectedRunId = null;
       state.runDetail = null;
       renderComposer();
+    } else if (runBtn && document.body.contains(runBtn)) {
+      runBtn.disabled = false;
     }
-    if (state.selecting) setSelecting(false);
+    if (state.selecting) {
+      closeMobileSidebar();
+      if (failures.length) {
+        state.selectedIds = failedIds; // keep the failed ones selected to try again
+        updateSelectBar();
+      } else {
+        setSelecting(false);
+      }
+    }
     await refreshState();
     if (state.selectedRunId && !(state.meta?.runs || []).some(r => r.id === state.selectedRunId)) {
       stopPolling();
@@ -666,7 +718,7 @@
       renderComposer();
     }
     if (failures.length) {
-      showError(ids.length === 1 ? failures[0] : `${failures.length} of ${ids.length} couldn't be deleted: ${failures[0]}`);
+      showError(ids.length === 1 ? failures[0].message : failureSummary(failures, ids.length));
     } else {
       showToast(deleted === 1 ? 'Deleted' : `Deleted ${deleted} questions`);
     }
@@ -716,7 +768,15 @@
 
   function renderHistory() {
     const el = document.getElementById('historyList');
-    if (state.selecting) updateSelectBar();
+    if (state.selecting) {
+      // Drop selections that are gone or now have answers arriving.
+      const listed = new Map((state.meta?.runs || []).map(r => [r.id, r]));
+      for (const id of [...state.selectedIds]) {
+        if (!listed.has(id) || listed.get(id).active) state.selectedIds.delete(id);
+      }
+      updateSelectBar();
+    }
+    const focusedId = el.contains(document.activeElement) ? document.activeElement.dataset?.runId : null;
     const runs = (state.meta?.runs || []).filter(r => {
       if (!state.search) return true;
       const q = state.search.toLowerCase();
@@ -740,27 +800,34 @@
         </div>`;
       if (state.selecting) {
         const checked = state.selectedIds.has(r.id);
-        const title = r.active ? ' title="Answers are still arriving for this question. Stop it first."' : '';
-        return `<button class="history-item selectable ${checked ? 'selected' : ''}" data-run-id="${esc(r.id)}" ${r.active ? 'disabled' : ''}${title}>
-          <input type="checkbox" tabindex="-1" data-select-id="${esc(r.id)}" ${checked ? 'checked' : ''} ${r.active ? 'disabled' : ''}>
+        const title = r.active ? ' title="Answers are still arriving for this question. Cancel them first, or wait until they finish."' : '';
+        return `<div class="history-item selectable ${checked ? 'selected' : ''}" role="checkbox" tabindex="0" aria-checked="${checked}" aria-disabled="${r.active ? 'true' : 'false'}" data-run-id="${esc(r.id)}" data-select-id="${esc(r.id)}"${title}>
+          <span class="check-box" aria-hidden="true"></span>
           <div class="history-body">${body}</div>
-        </button>`;
+        </div>`;
       }
       return `<button class="history-item ${active}" data-run-id="${esc(r.id)}">${body}</button>`;
     }).join('');
     el.querySelectorAll('[data-run-id]').forEach(btn => {
+      if (state.selecting) {
+        btn.onclick = () => toggleSelected(btn);
+        btn.onkeydown = e => {
+          if (e.key === ' ' || e.key === 'Enter') {
+            e.preventDefault();
+            toggleSelected(btn);
+          }
+        };
+        return;
+      }
       btn.onclick = () => {
-        if (state.selecting) {
-          const id = btn.dataset.runId;
-          if (state.selectedIds.has(id)) state.selectedIds.delete(id);
-          else state.selectedIds.add(id);
-          renderHistory();
-          return;
-        }
         closeMobileSidebar();
         selectRun(btn.dataset.runId);
       };
     });
+    if (focusedId) {
+      const again = [...el.querySelectorAll('[data-run-id]')].find(x => x.dataset.runId === focusedId);
+      if (again) again.focus();
+    }
   }
 
   function renderComposer() {
@@ -1003,7 +1070,7 @@
             <div style="display:flex;gap:8px;flex-wrap:wrap">
               ${retryable.length > 0 && !isActive ? `<button class="secondary-btn" id="retryBtn">Retry missing (${esc(retryable.join(', '))})</button>` : ''}
               <button class="secondary-btn" id="copyResumeBtn" title="Copy command to continue in your terminal">Copy terminal resume</button>
-              <button class="danger-btn" id="deleteRunBtn" ${isActive ? 'disabled title="Answers are still arriving for this question. Stop it first."' : 'title="Permanently delete this question"'}>Delete</button>
+              <button class="danger-btn" id="deleteRunBtn" ${isActive ? 'disabled title="Answers are still arriving for this question. Cancel them first, or wait until they finish."' : 'title="Permanently delete this question"'}>Delete</button>
             </div>
           </div>
         </section>
