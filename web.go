@@ -16,7 +16,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -533,10 +532,6 @@ func (s *webServer) handleAsk(w http.ResponseWriter, r *http.Request) {
 	query := strings.TrimSpace(req.Question)
 	if query == "" {
 		writeJSONError(w, http.StatusBadRequest, "Your question is empty.")
-		return
-	}
-	if runtime.GOOS == "windows" && len([]rune(query)) > 8000 {
-		writeJSONError(w, http.StatusBadRequest, "This question is too long for Windows CLI arguments; keep it under 8000 characters.")
 		return
 	}
 	mode := req.Mode
@@ -1120,7 +1115,7 @@ func (s *webServer) startDiscussJob(run *Run, host, userPrompt string, synthesiz
 		}
 
 		var stdout, stderr bytes.Buffer
-		cmd, err := agentCommand(host, printArgs(host, run.Mode, prompt, discussDir, timeout)...)
+		cmd, err := printCommand(host, run.Mode, prompt, discussDir, timeout)
 		code := 127
 		if err == nil {
 			cmd.Dir = run.Workspace
@@ -1166,7 +1161,7 @@ func (s *webServer) startDiscussJob(run *Run, host, userPrompt string, synthesiz
 		}
 		if run.Host != host {
 			run.Host = host
-			_ = saveRun(run)
+			_ = s.saveFanoutRun(run)
 		}
 
 		job.mu.Lock()
@@ -1224,16 +1219,6 @@ func discussionPrompt(r *Run, prior []DiscussionTurn, userPrompt string, synthes
 	b.WriteString(strings.TrimSpace(r.Question))
 	b.WriteString("\n")
 
-	// Bound embedded answer text on Windows where CreateProcess command lines are limited.
-	perAnswerCap := 0
-	if runtime.GOOS == "windows" {
-		n := len(selected(r.Assistants))
-		if n < 1 {
-			n = 1
-		}
-		perAnswerCap = 4500 / n
-	}
-
 	b.WriteString("\n--- INDEPENDENT ASSISTANT ANSWERS ---\n")
 	for _, n := range selected(r.Assistants) {
 		res, ok := r.Results[n]
@@ -1246,9 +1231,6 @@ func discussionPrompt(r *Run, prior []DiscussionTurn, userPrompt string, synthes
 		if ans == "" {
 			b.WriteString("(No answer available)\n")
 		} else {
-			if perAnswerCap > 0 {
-				ans = capRunes(ans, perAnswerCap)
-			}
 			b.WriteString(ans)
 			b.WriteString("\n")
 		}
@@ -1256,22 +1238,14 @@ func discussionPrompt(r *Run, prior []DiscussionTurn, userPrompt string, synthes
 
 	if len(prior) > 0 {
 		b.WriteString("\n--- PRIOR DISCUSSION ---\n")
-		start := 0
-		if runtime.GOOS == "windows" && len(prior) > 4 {
-			start = len(prior) - 4
-		}
-		for _, t := range prior[start:] {
+		for _, t := range prior {
 			if t.Text == "" {
 				continue
 			}
-			text := t.Text
-			if runtime.GOOS == "windows" {
-				text = capRunes(text, 500)
-			}
 			if t.Role == "user" {
-				fmt.Fprintf(&b, "\nUser: %s\n", text)
+				fmt.Fprintf(&b, "\nUser: %s\n", t.Text)
 			} else {
-				fmt.Fprintf(&b, "\nHost (%s): %s\n", t.Host, text)
+				fmt.Fprintf(&b, "\nHost (%s): %s\n", t.Host, t.Text)
 			}
 		}
 	}
@@ -1282,22 +1256,7 @@ func discussionPrompt(r *Run, prior []DiscussionTurn, userPrompt string, synthes
 		b.WriteString("\n")
 	}
 
-	out := b.String()
-	if runtime.GOOS == "windows" {
-		out = capRunes(out, 7800)
-	}
-	return out
-}
-
-func capRunes(s string, max int) string {
-	rr := []rune(s)
-	if len(rr) <= max {
-		return s
-	}
-	if max < 40 {
-		return string(rr[:max])
-	}
-	return string(rr[:max-35]) + "\n[truncated for command-line limit]"
+	return b.String()
 }
 
 func decodeJSON(r io.Reader, dst any) error {

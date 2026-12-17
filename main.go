@@ -736,10 +736,6 @@ func (a *App) ask(ctx context.Context, o Options) error {
 	if strings.TrimSpace(query) == "" {
 		return fmt.Errorf("your question is empty")
 	}
-	// Windows command lines have a finite limit. Never silently truncate a question.
-	if runtime.GOOS == "windows" && len([]rune(query)) > 8000 {
-		return fmt.Errorf("this question is too long for Windows CLI arguments; keep it under 8000 characters")
-	}
 	abs, err := filepath.Abs(o.Base)
 	if err != nil {
 		return err

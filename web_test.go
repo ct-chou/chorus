@@ -1373,3 +1373,85 @@ func TestRenameCommandUsesRunningUI(t *testing.T) {
 		t.Fatalf("UI did not reflect renamed title: %q", detail.Run.Title)
 	}
 }
+
+func TestDiscussionPromptNeverTruncatesAndDeliversFullContext(t *testing.T) {
+	capture := helpers(t)
+	origGOOS := argvPromptGOOS
+	argvPromptGOOS = "windows"
+	t.Cleanup(func() { argvPromptGOOS = origGOOS })
+
+	ws, ts, base := newTestWebServer(t)
+	if err := os.MkdirAll(base, 0700); err != nil {
+		t.Fatal(err)
+	}
+	r := savedRun(t, base, "general")
+	r.Question = "Long question start " + strings.Repeat("q", 2500) + " QUESTION_TAIL"
+	if err := saveRun(r); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range names {
+		ans := fmt.Sprintf("START_%s_%s_END_%s", n, strings.Repeat("body ", 1400), n)
+		if err := write(filepath.Join(r.Dir, n+".md"), ans); err != nil {
+			t.Fatal(err)
+		}
+		r.Results[n] = Result{Agent: n, Code: 0, State: "Ready", Bytes: int64(len(ans))}
+	}
+	if err := saveRun(r); err != nil {
+		t.Fatal(err)
+	}
+	var prior []DiscussionTurn
+	for i := 0; i < 6; i++ {
+		prior = append(prior, DiscussionTurn{
+			ID:      fmt.Sprintf("t-%d", i),
+			Role:    "user",
+			Text:    fmt.Sprintf("TURN_%d_%s_TAIL_%d", i, strings.Repeat("d", 700), i),
+			Created: time.Now().UTC(),
+		})
+	}
+	if err := saveDiscussion(r.Dir, prior); err != nil {
+		t.Fatal(err)
+	}
+
+	prompt := discussionPrompt(r, prior, "FINAL_FOLLOWUP_MARKER", false)
+	if strings.Contains(prompt, "truncated") {
+		t.Fatal("discussionPrompt unexpectedly truncated context")
+	}
+	for _, marker := range []string{"QUESTION_TAIL", "END_claude", "END_codex", "END_agy", "TURN_0_", "TAIL_0", "TURN_5_", "TAIL_5", "FINAL_FOLLOWUP_MARKER"} {
+		if !strings.Contains(prompt, marker) {
+			t.Fatalf("discussionPrompt missing marker %q", marker)
+		}
+	}
+
+	// Verify browser discuss delivers the full untruncated context to each host even under Windows argv limits.
+	for _, host := range names {
+		_ = os.Remove(filepath.Join(capture, host+".calls"))
+		resp := apiReq(t, ts, ws.token, http.MethodPost, "/api/runs/"+r.ID+"/discuss", map[string]any{
+			"host":   host,
+			"prompt": "HOST_CHECK_" + host,
+		})
+		if resp.StatusCode != http.StatusAccepted {
+			b, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			t.Fatalf("discuss %s status %d: %s", host, resp.StatusCode, b)
+		}
+		resp.Body.Close()
+		waitJobDone(t, ts, ws.token, r.ID)
+
+		var call struct {
+			Args  []string
+			Stdin string
+		}
+		if err := json.Unmarshal([]byte(strings.TrimSpace(read(filepath.Join(capture, host+".calls")))), &call); err != nil {
+			t.Fatalf("%s call json: %v", host, err)
+		}
+		delivered := call.Stdin
+		if host == "agy" {
+			delivered = read(filepath.Join(r.Dir, "discuss", "agy-prompt.txt"))
+		}
+		for _, marker := range []string{"QUESTION_TAIL", "END_claude", "END_codex", "END_agy", "HOST_CHECK_" + host} {
+			if !strings.Contains(delivered, marker) {
+				t.Fatalf("%s did not receive full context marker %q (delivered len=%d)", host, marker, len(delivered))
+			}
+		}
+	}
+}

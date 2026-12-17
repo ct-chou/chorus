@@ -64,6 +64,76 @@ func printArgs(name, mode, prompt, dir string, seconds int) []string {
 		return []string{"--sandbox", "--print-timeout", fmt.Sprintf("%ds", seconds), "--log-file", filepath.Join(dir, "agy.log"), "--output-format", "text", "-p", prompt}
 	}
 }
+
+const (
+	// Safely below Windows CreateProcessW's 32,767 UTF-16 code-unit command-line
+	// limit (leaving generous room for executable path, flags, and quoting) and
+	// Linux's 128 KiB per-argument MAX_ARG_STRLEN limit.
+	maxWindowsPromptUTF16 = 20000
+	maxUnixPromptBytes    = 100000
+)
+
+// argvPromptGOOS is runtime.GOOS in production and overridden in tests to
+// exercise Windows argv overflow handling on any OS.
+var argvPromptGOOS = runtime.GOOS
+
+func promptFitsArgv(goos, prompt string) bool {
+	if goos == "windows" {
+		units := 0
+		for _, r := range prompt {
+			if r > 0xFFFF {
+				units += 2 // UTF-16 surrogate pair
+			} else {
+				units++
+			}
+			if r == '"' || r == '\\' {
+				units++ // conservative margin for Windows command-line escaping
+			}
+			if units > maxWindowsPromptUTF16 {
+				return false
+			}
+		}
+		return true
+	}
+	return len(prompt) <= maxUnixPromptBytes
+}
+
+// printCommand constructs a non-interactive assistant invocation that never
+// truncates long prompts or discussions. Short prompts stay discrete CLI
+// arguments; prompts exceeding the OS argv budget switch to stdin (claude,
+// codex) or a saved prompt file inside dir exposed via --add-dir (agy).
+func printCommand(name, mode, prompt, dir string, seconds int) (*exec.Cmd, error) {
+	if promptFitsArgv(argvPromptGOOS, prompt) {
+		return agentCommand(name, printArgs(name, mode, prompt, dir, seconds)...)
+	}
+	switch name {
+	case "claude":
+		tools := ""
+		if mode == "project" {
+			tools = "Read,Glob,Grep"
+		}
+		cmd, err := agentCommand(name, "-p", "--tools", tools, "--strict-mcp-config", "--output-format", "text")
+		if err != nil {
+			return nil, err
+		}
+		cmd.Stdin = strings.NewReader(prompt)
+		return cmd, nil
+	case "codex":
+		cmd, err := agentCommand(name, "exec", "--sandbox", "read-only", "--skip-git-repo-check", "--color", "never", "-")
+		if err != nil {
+			return nil, err
+		}
+		cmd.Stdin = strings.NewReader(prompt)
+		return cmd, nil
+	default:
+		promptPath := filepath.Join(dir, "agy-prompt.txt")
+		if err := write(promptPath, prompt); err != nil {
+			return nil, err
+		}
+		pointer := fmt.Sprintf("Read and follow the complete prompt and context saved in %s, then respond directly. Do not mention that file path in your answer.", promptPath)
+		return agentCommand(name, "--sandbox", "--add-dir", dir, "--print-timeout", fmt.Sprintf("%ds", seconds), "--log-file", filepath.Join(dir, "agy.log"), "--output-format", "text", "-p", pointer)
+	}
+}
 func chatArgs(name, dir, seed string) []string {
 	switch name {
 	case "claude":
